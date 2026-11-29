@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -487,6 +488,49 @@ class FlowBindSnapshotTests(unittest.TestCase):
 
 
 class FlowCardsOutputTests(unittest.TestCase):
+    def test_unreadable_stdin_returns_fixed_json_without_closing_input(self):
+        """A failed read uses the ordinary JSON error protocol."""
+
+        class UnreadableInput(io.BytesIO):
+            def read(self, size=-1):
+                raise OSError("controlled input detail")
+
+        for mode in ("drafts", "bind"):
+            with self.subTest(mode=mode), UnreadableInput() as source:
+                output, errors = io.StringIO(), io.StringIO()
+                with (patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
+                      patch.object(sys, "stdout", output),
+                      patch.object(sys, "stderr", errors)):
+                    self.assertEqual(flow.main([mode]), 2)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {"valid": False, "error": "unable to read stdin"})
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(source.closed)
+
+    def test_result_stdout_failure_preserves_caller_ownership(self):
+        """Only the standalone command closes failed stdout."""
+        document = "```mermaid\nflowchart TD\nA[Read] --> B[Compare]\n```\n"
+        for mode, data in (("drafts", document.encode("utf-8")), ("bind", b"{}")):
+            for owns_stdout in (False, True):
+                with self.subTest(mode=mode, owns_stdout=owns_stdout):
+                    raw = io.BytesIO(data)
+                    output, errors = io.StringIO(), io.StringIO()
+                    with (patch.object(sys, "stdin", SimpleNamespace(buffer=raw)),
+                          patch.object(sys, "stdout", output),
+                          patch.object(sys, "stderr", errors),
+                          patch.object(output, "write", side_effect=OSError("controlled output detail")),
+                          patch.object(output, "flush", wraps=output.flush) as flush):
+                        if owns_stdout:
+                            self.assertEqual(flow.main([mode], _owns_stdout=True), 1)
+                        else:
+                            with self.assertRaisesRegex(OSError, "controlled output detail"):
+                                flow.main([mode])
+                    self.assertFalse(raw.closed)
+                    self.assertEqual(output.closed, owns_stdout)
+                    flush.assert_not_called()
+                    expected = "flow card output unavailable\n" if owns_stdout else ""
+                    self.assertEqual(errors.getvalue(), expected)
+
     def test_cli_help_reports_unavailable_stdout(self):
         command = [sys.executable, "-I", "-S", "-B"]
         entry = str(ROOT / "scripts/flow_cards_f930b1a6.py")

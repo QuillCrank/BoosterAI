@@ -223,6 +223,16 @@ def _audit_request_fits(document, bundle):
     return True
 
 
+def _report_stdout_failure(output):
+    """Close failed standalone stdout and report the fixed diagnostic."""
+    # Avoid a second flush when the standalone process exits.
+    try:
+        output.close()
+    except OSError:
+        pass
+    print("flow card output unavailable", file=sys.stderr)
+
+
 class _StandaloneArgumentParser(argparse.ArgumentParser):
     """Check help output only for the standalone CLI."""
 
@@ -235,12 +245,7 @@ class _StandaloneArgumentParser(argparse.ArgumentParser):
             output.write(self.format_help())
             output.flush()
         except OSError:
-            # Avoid a second flush when the standalone process exits.
-            try:
-                output.close()
-            except OSError:
-                pass
-            print("flow card output unavailable", file=sys.stderr)
+            _report_stdout_failure(output)
             self.exit(1)
 
 
@@ -251,7 +256,8 @@ def main(argv=None, *, _owns_stdout=False):
     read strict UTF-8 JSON containing the document and their named arguments.
     Input is bounded in bytes and decoded independently of the Windows console
     code page. A bind result must fit a compact Task Cards validate request.
-    Return JSON with exit 0 on success or 2 on invalid input. Source text and
+    Return JSON with exit 0 on success or 2 on invalid input. A standalone
+    invocation returns 1 when its result cannot be written. Source text and
     task descriptions are never written to files or executed.
     """
     parser_class = _StandaloneArgumentParser if _owns_stdout else argparse.ArgumentParser
@@ -259,7 +265,10 @@ def main(argv=None, *, _owns_stdout=False):
     parser.add_argument("mode", choices=("drafts", "audit", "preview", "bind"))
     args = parser.parse_args(argv)
     try:
-        raw_bytes = sys.stdin.buffer.read(_MAX_STDIN + 1)
+        try:
+            raw_bytes = sys.stdin.buffer.read(_MAX_STDIN + 1)
+        except OSError:
+            raise ValueError("unable to read stdin") from None
         _require(len(raw_bytes) <= _MAX_STDIN, "input too large")
         raw = raw_bytes.decode("utf-8")
         if args.mode == "drafts":
@@ -283,11 +292,21 @@ def main(argv=None, *, _owns_stdout=False):
                     _TASKS._validation_request_fits(result["card_source"], result["card_bundle"]),
                     "bound source and cards exceed compact validation request limit",
                 )
-        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-        return 0
+        response = json.dumps(result, ensure_ascii=True, sort_keys=True)
+        status = 0
     except (ValueError, TypeError, UnicodeError, RecursionError) as error:
-        print(json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True))
-        return 2
+        response = json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True)
+        status = 2
+
+    output = sys.stdout
+    try:
+        print(response, file=output, flush=_owns_stdout)
+    except OSError:
+        if not _owns_stdout:
+            raise
+        _report_stdout_failure(output)
+        return 1
+    return status
 
 
 if __name__ == "__main__":
