@@ -206,35 +206,53 @@ def _fresh(root, tasks, cards, identifier, visited=None, *, context=None):
 
     A shared refresh context checks each reachable card once and reads the tool
     snapshot once. It is never persisted or reused by a later operation: changed
-    files, rules and task states are observed again. Cycles fail closed. This is
-    evidence freshness, not proof of test quality or an atomic filesystem view.
+    files, rules and task states are observed again. An explicit stack keeps the
+    supported dependency depth independent of Python's call stack. Cycles fail
+    closed. This is evidence freshness, not proof of test quality or an atomic
+    filesystem view.
     """
     context = {'results': {}} if context is None else context
-    visited = set() if visited is None else visited
-    if identifier in visited:
-        return False
     results = context['results']
-    if identifier in results:
-        return results[identifier]
-    visited.add(identifier)
-    try:
-        item = tasks.get(identifier)
-        card = cards.get(identifier)
-        fresh = (isinstance(item, dict) and item.get('status') == 'VERIFIED'
-                 and card is not None and item.get('card_sha256') == _digest(card))
-        if fresh:
-            fresh = _snapshot(root, card, item['test']) == item.get('verified_files')
-        if fresh:
-            if 'tools' not in context:
-                context['tools'] = _tool_snapshot()
-            fresh = context['tools'] == item.get('verified_tools')
-        if fresh:
-            fresh = all(_fresh(root, tasks, cards, dependency, visited, context=context)
-                        for dependency in card['depends_on'])
-        results[identifier] = fresh
-        return fresh
-    finally:
-        visited.remove(identifier)
+    ancestors = set() if visited is None else set(visited)
+    pending = []
+    exhausted = object()
+    name = identifier
+    while True:
+        if name in ancestors:
+            fresh = False
+        elif name in results:
+            fresh = results[name]
+        else:
+            item = tasks.get(name)
+            card = cards.get(name)
+            fresh = (isinstance(item, dict) and item.get('status') == 'VERIFIED'
+                     and card is not None and item.get('card_sha256') == _digest(card))
+            if fresh:
+                fresh = _snapshot(root, card, item['test']) == item.get('verified_files')
+            if fresh:
+                if 'tools' not in context:
+                    context['tools'] = _tool_snapshot()
+                fresh = context['tools'] == item.get('verified_tools')
+            if fresh:
+                ancestors.add(name)
+                pending.append((name, iter(card['depends_on'])))
+            else:
+                results[name] = False
+
+        while pending:
+            parent, dependencies = pending[-1]
+            if fresh:
+                dependency = next(dependencies, exhausted)
+                if dependency is not exhausted:
+                    name = dependency
+                    break
+            # A failed dependency completes its ancestors without reading their
+            # remaining siblings, just as the former all() short circuit did.
+            pending.pop()
+            ancestors.remove(parent)
+            results[parent] = fresh
+        else:
+            return fresh
 
 
 def _refresh(root, data, cards):

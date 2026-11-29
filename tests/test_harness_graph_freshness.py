@@ -81,6 +81,37 @@ class GraphFreshness(unittest.TestCase):
             self.assertEqual(files.call_count, 2)
         self.assertEqual(visited, set())
 
+    def test_deep_walk_keeps_the_observation_context_local(self):
+        steps = [f'step-{number:03}' for number in range(512)]
+        edges = {step: steps[index + 1:index + 2] for index, step in enumerate(steps)}
+        edges[steps[0]].append('other')
+        edges['other'] = []
+        cards, data = graph(edges)
+        tasks = data['tasks']
+        visited = {'caller'}
+        observations = []
+
+        def observe(_root, card, _test):
+            observations.append(card['name'])
+            return observed.get(card['name'], {})
+
+        for observed in ({}, {steps[-1]: {'updated': True}}):
+            with self.subTest(stale=bool(observed)):
+                observations.clear()
+                context = {'results': {}}
+                with patch.object(h, '_snapshot', side_effect=observe), \
+                        patch.object(h, '_tool_snapshot', return_value={}) as tools:
+                    self.assertEqual(h._fresh(ROOT, tasks, cards, steps[0], visited, context=context),
+                                     not observed)
+                    self.assertEqual(observations, steps if observed else steps + ['other'])
+                    self.assertTrue(h._fresh(ROOT, tasks, cards, 'other', visited, context=context))
+                    self.assertEqual(observations, steps + ['other'])
+                    tools.assert_called_once_with()
+                self.assertEqual(visited, {'caller'})
+                self.assertEqual(context['results']['other'], True)
+                self.assertTrue(all(context['results'][step] is (not observed) for step in steps))
+                self.assertEqual({task['status'] for task in tasks.values()}, {'VERIFIED'})
+
 
 if __name__ == '__main__':
     unittest.main()
