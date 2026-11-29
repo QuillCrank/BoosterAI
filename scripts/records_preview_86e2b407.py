@@ -16,7 +16,10 @@ from project_tools import safe
 LIMIT = 8 * 1024 * 1024
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)]) {1,4}(?=[^ \t])")
-PARAGRAPH_TEXT = re.compile(r"^ {0,3}[^\W_]")
+PARAGRAPH_TEXT = re.compile(r"^ {0,3}\S")
+PARAGRAPH_BOUNDARY = re.compile(
+    r"^ {0,3}(?:>|\[[^]\n]+\]:|(?:-+|=+|([*_-])(?:[ \t]*\1){2,})[ \t]*$)"
+)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ROW = re.compile(r"^- \[ \] [A-Za-z0-9][A-Za-z0-9 .,;:!?'/+()_-]{0,159}$")
 PROTECTED = re.compile(
@@ -64,7 +67,7 @@ def candidate_lines(lines):
                 list_indent = item.end()
                 paragraph = False
             else:
-                paragraph = bool(PARAGRAPH_TEXT.match(line))
+                paragraph = bool(PARAGRAPH_TEXT.match(line) and not PARAGRAPH_BOUNDARY.match(line))
         if not sections or any(section[2] for section in sections):
             continue
         before = lines[index - 1] if index else ""

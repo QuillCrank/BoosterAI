@@ -118,6 +118,35 @@ class RecordsPreviewTests(unittest.TestCase):
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
 
+    def test_inline_paragraph_prefixes_preserve_heading_boundaries(self):
+        for lead in ("*Lead-in paragraph.*", "[Lead-in](https://example.org) paragraph.",
+                     "(Lead-in paragraph.)", "Lead-in paragraph."):
+            with self.subTest(lead=lead):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\n{lead}\n2. Literal paragraph continuation.\n"
+                    "   ## Evidence\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+                report = self.run_preview(
+                    "# Todo\n## Build\n\n- [ ] Improve menu\n- [ ] Tune layout\n\n"
+                    f"{lead}\n2. Literal paragraph continuation.\n   ## Another\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [{"reference_line": 11, "repeated_lines": [12]}])
+
+    def test_block_boundaries_allow_ordered_list_after_punctuation(self):
+        for block in ("***", "> ## Quoted heading", "    Literal code.", "[ref]: /target"):
+            with self.subTest(block=block):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{block}\n2. Ordered item.\n"
+                    "   ## Build\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
     def test_declines_markup_without_claiming_it_was_reviewed(self):
         report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
         self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")
