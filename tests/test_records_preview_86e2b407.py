@@ -84,6 +84,40 @@ class RecordsPreviewTests(unittest.TestCase):
         )
         self.assertEqual(report["candidates"], [])
 
+    def test_protects_tab_separated_heading(self):
+        report = self.run_preview(
+            "# Todo\n## Build\n\n##\tEvidence\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [])
+
+    def test_empty_heading_separates_occurrences(self):
+        for heading in ("##", "## \t", "## ###"):
+            with self.subTest(heading=heading):
+                report = self.run_preview(
+                    "# Todo\n## Build\n\n- [ ] Improve menu\n- [ ] Tune layout\n\n"
+                    f"{heading}\n\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+    def test_ordered_marker_has_to_start_at_one_to_interrupt_paragraph(self):
+        report = self.run_preview(
+            "# Todo\n## Build\n\nLead-in paragraph.\n2. Literal paragraph continuation.\n"
+            "   ## Evidence\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [])
+
+        for item in ("1. Ordered item.", "\n2. Ordered item."):
+            with self.subTest(item=item):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\nLead-in paragraph.\n{item}\n"
+                    "   ## Build\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
     def test_declines_markup_without_claiming_it_was_reviewed(self):
         report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
         self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")

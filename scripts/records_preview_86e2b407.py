@@ -14,8 +14,9 @@ from project_tools import safe
 
 
 LIMIT = 8 * 1024 * 1024
-HEADING = re.compile(r"^ {0,3}(#{1,6}) +(.+?) *#* *$")
-LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=[^ \t])")
+HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
+LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)]) {1,4}(?=[^ \t])")
+PARAGRAPH_TEXT = re.compile(r"^ {0,3}[^\W_]")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ROW = re.compile(r"^- \[ \] [A-Za-z0-9][A-Za-z0-9 .,;:!?'/+()_-]{0,159}$")
 PROTECTED = re.compile(
@@ -30,6 +31,7 @@ def candidate_lines(lines):
     """Return exact standalone repeats, or None for unsupported markup."""
     sections, groups, fence = [], {}, None
     list_indent = 0
+    paragraph = False
     for index, line in enumerate(lines):
         marker = FENCE.fullmatch(line)
         if fence:
@@ -40,6 +42,7 @@ def candidate_lines(lines):
             list_indent = 0
         if marker:
             fence = marker[1]
+            paragraph = False
             continue
         # Do not assume Markdown context inside raw HTML or multiline comments.
         if "<!--" in line or re.match(r"^ {0,3}<(?:/?[A-Za-z]|[!?])", line):
@@ -51,10 +54,17 @@ def candidate_lines(lines):
                 continue
             level = len(heading[1])
             sections = [section for section in sections if section[0] < level]
-            sections.append((level, index, bool(PROTECTED.search(heading[2]))))
+            sections.append((level, index, bool(PROTECTED.search(heading[2] or ""))))
+            paragraph = False
             continue
-        if not list_indent and (item := LIST_ITEM.match(line)):
-            list_indent = item.end()
+        if not list_indent:
+            item = LIST_ITEM.match(line)
+            # An ordered list can interrupt a paragraph only when it starts at 1.
+            if item and (not paragraph or item[1] is None or int(item[1]) == 1):
+                list_indent = item.end()
+                paragraph = False
+            else:
+                paragraph = bool(PARAGRAPH_TEXT.match(line))
         if not sections or any(section[2] for section in sections):
             continue
         before = lines[index - 1] if index else ""
