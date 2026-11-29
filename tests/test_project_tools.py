@@ -1,5 +1,7 @@
 import datetime as dt
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -626,5 +628,42 @@ class ProjectToolsTests(unittest.TestCase):
     def test_utc_boundary(self):
         now=dt.datetime(2026,11,15,1,tzinfo=dt.timezone(dt.timedelta(hours=3)))
         self.assertEqual(p.log_event(self.project,'work',now=now)['log'],'logs/2026-11-14.jsonl')
+
+class DailyLogPreconditionTests(unittest.TestCase):
+    def test_log_retention_io_failure_does_not_open_daily_log_for_append(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        previous = b'{"format":"boosterai-log-v2"}'
+        fault = OSError(5, 'synthetic scan failure', 'private-test-path')
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(p, 'workspace', return_value=root),
+            patch.object(p, 'utc_now', return_value=now),
+            patch.object(p, 'locked'),
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'mkdir'),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'is_file', return_value=True),
+            patch.object(Path, 'read_bytes', autospec=True, return_value=previous) as read_daily,
+            patch.object(Path, 'open') as append,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            def fail_scan(*args, **kwargs):
+                read_daily.assert_called_once_with(today)
+                append.assert_not_called()
+                raise fault
+
+            with patch.object(p, 'deletion_plan', side_effect=fail_scan) as plan:
+                self.assertEqual(p.main(), 1)
+            plan.assert_called_once_with(root, now, redact_io_errors=True, redact_decode_errors=True)
+            append.assert_not_called()
+
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'log retention plan unavailable'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
 
 if __name__=='__main__':unittest.main(verbosity=2)
