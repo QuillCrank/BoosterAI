@@ -3,7 +3,7 @@
 Load this workflow when recording a general operational checkpoint, reviewing retention for owned daily logs, or registering or reusing a tested versioned helper. A UTC filename-date check screens for candidates. Verify live retention using genuine eligible logs through the authorized planner and its writer lock.
 
 ## Daily work log
-At meaningful skill entry/checkpoints and after a verified result, append only a short, generic operational status with the bundled helper:
+Default to no daily log entry for a TODO update or closeout, polling, retries, or an unchanged resume. When a distinct material operational event has no existing canonical record and genuinely needs one, use the bundled helper for a short, generic status. Never use the daily log as a second TODO or checkpoint.
 ```
 python scripts/project_tools.py log --root PROJECT --summary "work checkpoint" --status work
 python scripts/project_tools.py log --root PROJECT --summary "verification completed" --status verified --evidence evidence/check-01.txt
