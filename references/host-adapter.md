@@ -122,6 +122,53 @@ rules. Acceptance of a future integration must observe redelivery of the same
 due identity, one eligible launch, handling of prior or unresolved effects,
 and same-run real acceptance. Record unobserved automated stages as NOT_RUN.
 
+## Read Dispatcher state and handle native Stop offers
+
+From the authorized project root, use these PowerShell commands.
+
+    python -I -S -B "RUNTIME_ROOT/scripts/dispatcher_startup_28a6d5c1.py" status
+    '{}' | python -I -S -B "RUNTIME_ROOT/scripts/dispatcher_startup_28a6d5c1.py" pool inspect --project PROJECT_ID --project-root "ABSOLUTE_ROOT" --actor ACTOR_ID
+
+Replace the placeholders with the selected paths and identities.
+`RUNTIME_ROOT` is the directory containing the selected runtime's
+`scripts` directory. `status` uses the working directory. For `pool inspect`,
+the absolute root must match that directory. Use the recorded project and
+an authorized pool owner or Dispatcher identity. Both commands read stored
+state. `pool inspect` reports `UNBOUND` without a record and `UNPLANNED`
+for a matching legacy binding with no pool. Read JSON `status` even on
+exit 0. `READY` with no bound thread or with pending creation grants no
+start authority.
+Preserve `STOPPED` and reconcile `RECONCILE` before acting.
+
+A trusted native `Stop` on the bound Dispatcher turn can record an offer for
+one queued job and request continuation. The offer preserves the first
+event and job through `WAIT`. It establishes no reservation or delivery.
+
+The registered pool owner independently checks the original trusted
+occurrence on the selected host. Match the project, session, turn, exact
+offer and effective hook definition. For `pool record-stop-origin`, the owner
+supplies a JSON object on stdin containing `event`, `job`, `session`, `turn`,
+the raw `hook_run`, `hook_definition` as `sha256:` followed by 64 lowercase hexadecimal
+digits, and a distinct original `readback`. The command
+records that attribution. A raw run ID can recur across occurrences.
+Keep copied prompts and reconstructed input out of origin evidence.
+
+The bound Dispatcher supplies `pool schedule` with a JSON object on stdin.
+Use the same `event` and `native_job`, the owner's recorded readback as
+`native_origin`, and `fill_ready` set to false. Check current authority, STOP, quota, file claims
+and the complete worker census. Only `SEND_ONCE` permits one supported send
+to the returned worker for that exact reservation. When scheduling is allowed,
+replay of a reserved event returns `RECONCILE`. Dispatcher or Harness STOP
+returns `STOPPED` before scheduling. If delivery is uncertain, inspect and reconcile
+the original reservation before any further action.
+Verify transport receipt, the recipient turn and its first action separately.
+
+Use compatible `SessionStart`, `Stop` and `Interrupt` routes for the same
+project and ledger before native continuation. Read back the applicable
+persisted STOP after an interrupt. If the host cannot provide trusted
+lifecycle evidence or compatible routes, leave native continuation
+unverified and use only separately authorized manual operations.
+
 ## Accept a native adapter only on observed effects
 
 On a selected host exposing a supported native interface, bind the actual
