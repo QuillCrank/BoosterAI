@@ -62,6 +62,14 @@ def _emit_output(stream, text):
     return False
 
 
+class ClosedStdoutFormatter(argparse.HelpFormatter):
+    """Format arguments without probing a closed stdout for color support."""
+
+    def _set_color(self, color, **kwargs):
+        # Python 3.14 probes during formatter construction, before parser options apply.
+        super()._set_color(False, **kwargs)
+
+
 class PrivateParser(argparse.ArgumentParser):
     """Avoid echoing private command-line arguments when parsing fails."""
 
@@ -271,7 +279,10 @@ def _read_manifest_bytes(stream):
 
 def main(argv=None):
     """Require one nonblank project root before reading a bounded, private stdin manifest."""
-    parser = PrivateParser(description=__doc__)
+    parser_options = {}
+    if sys.version_info >= (3, 14) and getattr(sys.stdout, 'closed', False) is True:
+        parser_options = {'color': False, 'formatter_class': ClosedStdoutFormatter}
+    parser = PrivateParser(description=__doc__, **parser_options)
     parser.add_argument('--root', action='append', required=True)
     args = parser.parse_args(argv)
     if len(args.root) != 1 or not args.root[0].strip():
