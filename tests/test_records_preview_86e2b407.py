@@ -1,0 +1,62 @@
+"""Exercise the R05 preview via its ordinary project command."""
+
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+from repo_temp import workspace
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "records_preview_86e2b407.py"
+
+
+class RecordsPreviewTests(unittest.TestCase):
+    def run_preview(self, text):
+        root = workspace(self)
+        todo = root / "TODO.md"
+        evidence = root / "VALIDATION.md"
+        raw = text.encode("utf-8-sig")
+        todo.write_bytes(raw)
+        evidence.write_bytes(b"Original evidence")
+        opening = {path: (path.stat().st_ino, path.stat().st_mtime_ns) for path in (todo, evidence)}
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(SCRIPT), "--root", str(root)],
+            check=True, capture_output=True, text=True,
+        )
+        self.assertEqual(result.stderr, "")
+        report = json.loads(result.stdout)
+        self.assertEqual(report["sha256"], hashlib.sha256(raw).hexdigest())
+        self.assertEqual(report["writes"], 0)
+        self.assertFalse(report["eligible_for_automatic_removal"])
+        self.assertEqual(todo.read_bytes(), raw)
+        self.assertEqual(evidence.read_bytes(), b"Original evidence")
+        for path, identity in opening.items():
+            self.assertEqual((path.stat().st_ino, path.stat().st_mtime_ns), identity)
+        self.assertEqual(sorted(p.name for p in root.iterdir()), ["TODO.md", "VALIDATION.md"])
+        return report
+
+    def test_reports_exact_repetition_only_in_same_heading_occurrence(self):
+        report = self.run_preview(
+            "# Todo\r\n## Build\r\n- [ ] Improve menu\r\n- [ ] Improve menu\r\n"
+            "- [ ] Improve menus\r\n## Build\r\n- [ ] Improve menu\r\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [{"reference_line": 3, "repeated_lines": [4]}])
+
+    def test_protects_proof_completed_work_and_examples(self):
+        report = self.run_preview(
+            "# Todo\n## Work\n\n- [ ] Use Q42\n- [ ] Use Q42\n- [ ] Use mN83\n- [ ] Use mN83\n\n"
+            "- [x] Update shell\n- [x] Update shell\n\n"
+            "- [ ] Update menus\n\n  Evidence belongs to this item.\n\n- [ ] Update menus\n\n"
+            "```md\n- [ ] Update shell\n- [ ] Update shell\n```\n\n"
+            "## Historic decisions\n\n- [ ] Update flags\n- [ ] Update flags\n"
+        )
+        self.assertEqual(report["candidates"], [])
+
+    def test_declines_markup_without_claiming_it_was_reviewed(self):
+        report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
+        self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")
+        self.assertEqual(report["candidates"], [])
