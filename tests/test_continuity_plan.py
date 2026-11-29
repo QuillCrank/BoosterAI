@@ -234,7 +234,7 @@ class ContinuityPlanTests(unittest.TestCase):
             a["file_owners"]["shared.txt"] = "alpha"
             b["file_owners"][second_path] = second_owner
             with self.subTest(owner=second_owner, path=second_path):
-                with patch.object(continuity, "_read_hash") as read:
+                with patch.object(continuity, "_read_observation") as read:
                     with self.assertRaisesRegex(ValueError, error):
                         continuity.evaluate(self.project, {"nodes": [a, b]})
                     read.assert_not_called()
@@ -263,17 +263,46 @@ class ContinuityPlanTests(unittest.TestCase):
         _, order = continuity._normal_plan(plan)
         self.assertEqual(order, ["a", "b"])
 
+    def test_late_input_changes_abort_before_returning_evidence(self):
+        """Recheck previous file observations after reading later graph nodes."""
+        plan = {"nodes": [node("a", inputs=("input.txt",)),
+                          node("b", dependencies=("a",))]}
+        for change in ("rewrite", "appearance", "disappearance"):
+            with self.subTest(change=change):
+                root = self.project / change
+                root.mkdir()
+                source = root / "input.txt"
+                (root / "a.out").write_bytes(b"ok")
+                if change != "appearance":
+                    source.write_bytes(b"before")
+                prior = continuity.evaluate(root, plan, observed=("a",))["evidence"]
+                original_read = continuity._read_observation
+
+                def change_after_later_read(base, relative):
+                    measured = original_read(base, relative)
+                    if relative == "b.out":
+                        if change == "disappearance":
+                            source.unlink()
+                        else:
+                            source.write_bytes(b"replacement")
+                    return measured
+
+                with (patch.object(continuity, "_read_observation",
+                                   side_effect=change_after_later_read),
+                      self.assertRaisesRegex(ValueError, r"file changed during evaluation: input\.txt$")):
+                    continuity.evaluate(root, plan, previous=prior)
+
     def test_denial_blocks_only_descendants_and_never_reads_their_files(self):
         """Simulated denials stop a node and descendants while independent work remains ready."""
         plan = {"nodes": [node("a"), node("b", dependencies=("a",)), node("c")]}
-        original_read = continuity._read_hash
+        original_read = continuity._read_observation
 
         def read_independent(root, path):
             """Fail if the evaluator tries reading the simulated denied subtree."""
             self.assertNotIn(path, {"a.out", "b.out"})
             return original_read(root, path)
 
-        with patch.object(continuity, "_read_hash", side_effect=read_independent):
+        with patch.object(continuity, "_read_observation", side_effect=read_independent):
             result = continuity.evaluate(self.project, plan, denied=("a",), observed=("a",))
         self.assertTrue(result["continuation_permitted"])
         self.assertIs(result["product_acceptance_verified"], False)
@@ -314,7 +343,7 @@ class ContinuityPlanTests(unittest.TestCase):
             else:
                 candidate["file_owners"]["other.txt"] = "bob"
             with self.subTest(output_claim=output_claim):
-                with patch.object(continuity, "_read_hash") as read:
+                with patch.object(continuity, "_read_observation") as read:
                     with self.assertRaisesRegex(ValueError, "slice owner differs from declared file owner"):
                         continuity.evaluate(self.project, {"nodes": [candidate]})
                     read.assert_not_called()
@@ -367,7 +396,7 @@ class ContinuityFileContractTests(unittest.TestCase):
             [node("read", inputs=("folder/file", "folder/file-sibling", "folder/file/entry.txt"))],
         )
         for nodes in plans:
-            with self.subTest(nodes=nodes), patch.object(continuity, "_read_hash") as observe:
+            with self.subTest(nodes=nodes), patch.object(continuity, "_read_observation") as observe:
                 with self.assertRaisesRegex(ValueError, "declared files cannot contain one another"):
                     continuity.evaluate(ROOT, {"nodes": nodes})
                 observe.assert_not_called()
@@ -378,7 +407,7 @@ class ContinuityFileContractTests(unittest.TestCase):
             node("produce", output="Folder/File"),
             node("consume", inputs=("Folder/File",), dependencies=("produce",)),
         ]}
-        with patch.object(continuity, "_read_hash", return_value=None):
+        with patch.object(continuity, "_read_observation", return_value=(None, None)):
             result = continuity.evaluate(ROOT, plan)
         self.assertEqual(result["ready"], ["produce"])
         self.assertFalse(result["execution_authorized"])
