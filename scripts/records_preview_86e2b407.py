@@ -49,8 +49,9 @@ def may_continue_list(line, list_indent):
     ))
 
 
-def quoted_context(line, paragraph_depth, fence):
+def quoted_context(line, paragraph, fence):
     """Track whether a marked quote line leaves an open paragraph or code fence."""
+    paragraph_depth, reference_only = paragraph
     line = line.expandtabs(4)
     depth = offset = 0
     # Inside a quoted fence, extra markers at the same depth belong to code.
@@ -65,28 +66,31 @@ def quoted_context(line, paragraph_depth, fence):
     if fence is not None and depth == fence[0]:
         token = fence[1]
         if marker and marker[1][0] == token[0] and len(marker[1]) >= len(token) and not marker[2].strip():
-            return 0, None
-        return 0, fence
+            return (0, False), None
+        return (0, False), fence
     if marker and (marker[1][0] == "~" or marker[1][0] not in marker[2]):
-        return 0, (depth, marker[1])
-    # An underline can close a paragraph only at the depth that started it.
+        return (0, False), (depth, marker[1])
+    # A reference definition can be removed when the paragraph is finalized.
+    # An equals underline then needs actual heading text at this quote depth.
     if (not text.strip(" ") or HEADING.fullmatch(text) or THEMATIC_BREAK.fullmatch(text)
-            or (depth == paragraph_depth and SETEXT.fullmatch(text))):
-        return 0, None
+            or (depth == paragraph_depth and not reference_only and SETEXT.fullmatch(text))):
+        return (0, False), None
     if paragraph_depth is None:
-        return None, None
+        return (None, False), None
     continues = 0 < depth <= paragraph_depth
     item = LIST_ITEM.match(text)
     if ((item and (not continues or item[1] is None or int(item[1]) == 1))
             or (not continues and EMPTY_LIST_ITEM.fullmatch(text))
             or re.match(r"^ {0,3}<(?:/?[A-Za-z]|[!?])", text)):
         # Mixed list or HTML context needs more block state than this preview tracks.
-        return None, None
+        return (None, False), None
+    reference = bool(REFERENCE_DEFINITION.match(text))
     if continues:
-        return paragraph_depth, None
-    if PARAGRAPH_TEXT.match(text) and not REFERENCE_DEFINITION.match(text):
-        return depth, None
-    return 0, None
+        return (paragraph_depth, reference_only and reference), None
+    if PARAGRAPH_TEXT.match(text):
+        # Keep reference-shaped opening text available for lazy continuation.
+        return (depth, reference), None
+    return (0, False), None
 
 
 def candidate_lines(lines):
@@ -97,7 +101,7 @@ def candidate_lines(lines):
     paragraph_start = None
     container_paragraph = False
     setext_end = -2
-    quote_paragraph = 0
+    quote_paragraph = (0, False)
     quote_fence = None
     for index, line in enumerate(lines):
         before = lines[index - 1] if index else ""
@@ -121,7 +125,7 @@ def candidate_lines(lines):
         if marker:
             fence = marker[1]
             paragraph_start = None
-            quote_paragraph, quote_fence = 0, None
+            quote_paragraph, quote_fence = (0, False), None
             continue
         # Do not assume Markdown context inside raw HTML or multiline comments.
         if "<!--" in line or re.match(r"^ {0,3}<(?:/?[A-Za-z]|[!?])", line):
@@ -130,8 +134,8 @@ def candidate_lines(lines):
             quote_paragraph, quote_fence = quoted_context(line, quote_paragraph, quote_fence)
             paragraph_start = None
             continue
-        preceding_quote = quote_paragraph
-        quote_paragraph, quote_fence = 0, None
+        preceding_quote, reference_only = quote_paragraph
+        quote_paragraph, quote_fence = (0, False), None
         heading = HEADING.fullmatch(line)
         underline = None
         if paragraph_start is not None and not list_indent:
@@ -178,7 +182,8 @@ def candidate_lines(lines):
                     # An unmarked container continuation cannot open a top-level heading.
                     container_paragraph = (None if preceding_quote is None else
                                            bool(preceding_quote or may_continue_list(before, dedented_list)))
-                quote_paragraph = preceding_quote
+                quote_paragraph = (preceding_quote,
+                                   reference_only and bool(REFERENCE_DEFINITION.match(line)))
         if not sections or any(section[2] for section in sections):
             continue
         after = lines[index + 1] if index + 1 < len(lines) else ""

@@ -279,7 +279,7 @@ class RecordsPreviewTests(unittest.TestCase):
 
     def test_quoted_nonparagraph_blocks_allow_top_level_setext(self):
         for quote in ("> > ## Quoted heading", "> > ---", ">\t>\t## Quoted heading",
-                      "> Heading\n> ====", "> Heading\n> ----", "> [ref]: /target",
+                      "> Heading\n> ====", "> Heading\n> ----",
                       ">\t\tQuoted code.", "> > ~~~\n> > Code.\n> > ~~~",
                       "> ~~~\n> > Literal.\n> ~~~", "> ~~~\n> Unclosed code."):
             with self.subTest(quote=quote):
@@ -289,6 +289,38 @@ class RecordsPreviewTests(unittest.TestCase):
                 )
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
+
+    def test_quoted_reference_opening_allows_lazy_text(self):
+        for quote in ("> [ref]: /target", "> > [ref]: /target", "> >\n> > [ref]: /target",
+                      "> [ref]: /target\n> ====="):
+            with self.subTest(quote=quote):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{quote}\nBuild\n=====\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+        for quote in ("> [ref]: /target", "> > [ref]: /target"):
+            with self.subTest(quote=quote):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\n{quote}\nEvidence\n------\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [{"reference_line": 8, "repeated_lines": [9]}])
+
+    def test_quoted_reference_context_resets_at_blank_or_completed_heading(self):
+        for quote, first_row in (("> > [ref]: /target\n>", 9), ("> [ref]: /target\n", 9),
+                                 ("> [ref]: /target\n> Quote heading\n> =====", 10)):
+            with self.subTest(quote=quote):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{quote}\nBuild\n=====\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"],
+                                 [{"reference_line": first_row, "repeated_lines": [first_row + 1]}])
 
     def test_ambiguous_quoted_list_declines_deciding_a_setext_boundary(self):
         report = self.run_preview(
