@@ -10,7 +10,7 @@ import argparse
 from bisect import bisect_left
 import hashlib
 import importlib.util
-import io
+import codecs
 import json
 from pathlib import Path
 import sys
@@ -27,6 +27,7 @@ _SLICE_FIELDS = {"id", "owner", "contract", "inputs", "outputs", "read_files",
 _TEST_FIELDS = {"target", "action", "expected"}
 _BUNDLE_FIELDS = {"source_revision", "source_sha256", "cards"}
 _MAX_STDIN = 4 * 1024 * 1024
+_STDIN_READ_BYTES = 8 * 1024
 _MAX_NODES = 512
 _MAX_SLICES = 1024
 _MAX_EXPANDED_EDGES = 32768
@@ -365,13 +366,25 @@ def main(argv=None):
     parser.add_argument("mode", choices=("generate", "validate"))
     args = parser.parse_args(argv)
     try:
-        # Keep the character limit and avoid the platform's default pipe codec.
-        stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="strict")
+        # Count decoded characters without folding CRLF or decoding past the limit.
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        stream = sys.stdin.buffer
+        remaining = _MAX_STDIN + 1
+        chunks = []
         try:
-            raw = stream.read(_MAX_STDIN + 1)
-        finally:
-            stream.detach()
-        _require(len(raw) <= _MAX_STDIN, "input too large")
+            while remaining:
+                data = stream.read(min(remaining, _STDIN_READ_BYTES))
+                chunk = decoder.decode(data, final=not data)
+                chunks.append(chunk)
+                remaining -= len(chunk)
+                if not data:
+                    break
+        except UnicodeDecodeError:
+            raise ValueError("invalid stdin UTF-8") from None
+        except OSError:
+            raise ValueError("unable to read stdin") from None
+        _require(remaining > 0, "input too large")
+        raw = "".join(chunks)
         request = json.loads(raw, object_pairs_hook=_unique_object)
         if args.mode == "generate":
             result = generate_cards(request)

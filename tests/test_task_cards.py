@@ -567,7 +567,7 @@ class TaskCardStdinTests(unittest.TestCase):
         self.assertEqual(invalid.returncode, 2, invalid.stdout + invalid.stderr)
         report = json.loads(invalid.stdout)
         self.assertFalse(report["valid"])
-        self.assertIn("utf-8", report["error"])
+        self.assertEqual(report["error"], "invalid stdin UTF-8")
         self.assertEqual(invalid.stderr, b"")
 
     def _call_with_character_limit(self, mode, data, limit):
@@ -590,6 +590,43 @@ class TaskCardStdinTests(unittest.TestCase):
                          (0, cards.validate_cards(source, bundle)))
         self.assertEqual(self._call_with_character_limit("validate", data + b" ", len(document)),
                          (2, {"valid": False, "error": "input too large"}))
+
+    def test_invalid_utf8_after_the_first_excess_character_is_not_decoded(self):
+        """Distinguish malformed input within the budget from trailing excess bytes."""
+        limit = 8192
+        data = b" " * limit
+        for mode in ("generate", "validate"):
+            with self.subTest(mode=mode):
+                self.assertEqual(
+                    self._call_with_character_limit(mode, data + b"\xff", limit),
+                    (2, {"valid": False, "error": "invalid stdin UTF-8"}))
+                self.assertEqual(
+                    self._call_with_character_limit(mode, data + b" \xff", limit),
+                    (2, {"valid": False, "error": "input too large"}))
+                multibyte = data[:-1] + "\u00e9".encode("utf-8")
+                self.assertEqual(
+                    self._call_with_character_limit(mode, multibyte + b" \xff", limit),
+                    (2, {"valid": False, "error": "input too large"}))
+
+    def test_input_limit_counts_both_characters_in_crlf(self):
+        source = source_graph()
+        source["revision"] = "caf\u00e9"
+        bundle = cards.generate_cards(source)
+        validation = json.dumps({"source": source, "bundle": bundle}, ensure_ascii=False,
+                                indent=2).replace("\n", "\r\n")
+        limit = len(validation)
+        generation = json.dumps(source, ensure_ascii=False, indent=2).replace("\n", "\r\n")
+        # Allow the compact validation envelope to fit at the generation limit.
+        for mode, document, expected in (
+            ("generate", generation.ljust(limit), bundle),
+            ("validate", validation, cards.validate_cards(source, bundle)),
+        ):
+            with self.subTest(mode=mode):
+                data = document.encode("utf-8")
+                self.assertEqual(len(document), limit)
+                self.assertEqual(self._call_with_character_limit(mode, data, limit), (0, expected))
+                self.assertEqual(self._call_with_character_limit(mode, data + b" ", limit),
+                                 (2, {"valid": False, "error": "input too large"}))
 
     def test_generate_requires_a_fitting_compact_validation_request(self):
         source = source_graph()
