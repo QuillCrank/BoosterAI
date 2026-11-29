@@ -270,6 +270,39 @@ def _item(data, identifier, run_id):
     return item
 
 
+def _project_stopped(data):
+    """Keep a project-wide STOP barrier when any task retains evidence of it."""
+    return data['stopped'] or any(
+        item.get('status') in ('STOP_REQUESTED', 'STOPPED')
+        or item.get('stop_requested_at') is not None
+        for item in data['tasks'].values())
+
+
+def _unattempted_record(item):
+    """Recognize an integer-zero attempt without any persisted verifier evidence."""
+    attempts = item.get('attempts')
+    rework_attempts = item.get('rework_attempts', 0)
+    attempt_fields = ('verification', 'late_report', 'scratch', 'attempt_files', 'attempt_tools',
+                      'failed_files', 'failed_tools', 'verified_files', 'verified_tools',
+                      'verified_revision', 'cleanup', 'ended_at')
+    return (type(attempts) is int and attempts == 0
+            and all(item.get(field) is None for field in attempt_fields)
+            and item.get('attempt_history', []) == []
+            and type(rework_attempts) is int and rework_attempts == 0
+            and item.get('retry_requires_change', False) is False)
+
+
+def _failed_snapshots(item):
+    """Return usable nonempty saved file and tool maps, or None if incomplete."""
+    snapshots = item.get('failed_files'), item.get('failed_tools')
+    if all(isinstance(snapshot, dict) and snapshot
+           and all(value is None or isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
+                   for value in snapshot.values())
+           for snapshot in snapshots):
+        return snapshots
+    return None
+
+
 def preflight(root, source, requested_python=None):
     """Observe package, actual Python, graph and cooperative harness state together.
 
