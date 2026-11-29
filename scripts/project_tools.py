@@ -200,7 +200,10 @@ def log_identity(root, relative, cutoff):
     info=path.stat();content=path.read_bytes()
     rows=[json.loads(line) for line in content.decode('utf-8').splitlines() if line]
     require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'unrecognized log ownership')
-    observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
+    try:
+        observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
+    except (ValueError, TypeError):
+        raise ValueError('invalid log record timestamp') from None
     require(all(value.tzinfo is not None and value.astimezone(dt.timezone.utc)<cutoff for value in observed),'log contains a record not older than seven days')
     return {'path':relative,'sha256':hashlib.sha256(content).hexdigest(),'size':info.st_size,'mtime_ns':info.st_mtime_ns,'device':info.st_dev,'inode':info.st_ino}
 
