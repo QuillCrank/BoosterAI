@@ -78,7 +78,8 @@ class ReviewMatcherTests(unittest.TestCase):
             'recipient': {'session_id': 'work-session', 'turn_id': 'work-turn'},
         }
 
-        mocks = self.enterContext(ExitStack())
+        mocks = self._mocks = ExitStack()
+        self.addCleanup(mocks.close)
         mocks.enter_context(patch.object(_H._CORE, '_root', return_value=Path('in-memory')))
         self.source_size = SimpleNamespace(st_size=1)
         source_path = SimpleNamespace(stat=lambda: self.source_size)
@@ -131,7 +132,7 @@ class ReviewMatcherTests(unittest.TestCase):
 
         source_path = SimpleNamespace(suffix='.md', open=open_plan,
                                       stat=lambda: SimpleNamespace(st_size=len(buffers[0])))
-        self.enterContext(patch.object(_H._CORE, '_path', return_value=(source_path, True)))
+        self._mocks.enter_context(patch.object(_H._CORE, '_path', return_value=(source_path, True)))
         self.source_hash.side_effect = read_hash
 
     def file_hashes(self, _root, card, _test):
