@@ -361,7 +361,27 @@ def _validation_request_fits(source, bundle):
     return True
 
 
-def main(argv=None):
+class _StandaloneArgumentParser(argparse.ArgumentParser):
+    """Report a failed help write through the standalone CLI."""
+
+    def print_help(self, file=None):
+        """Check delivery only when writing to the standalone stdout."""
+        output = sys.stdout
+        if file is not None or output is None:
+            return super().print_help(file)
+        try:
+            print(self.format_help(), file=output, end="", flush=True)
+        except OSError:
+            # Prevent a second flush of the failed stream during shutdown.
+            try:
+                output.close()
+            except OSError:
+                pass
+            print("task card output unavailable", file=sys.stderr)
+            self.exit(1)
+
+
+def main(argv=None, *, _owns_stdout=False):
     """Handle a bounded JSON request through the real, non-executing CLI.
 
     ``generate`` reads a UTF-8 source object from stdin; ``validate`` reads an object
@@ -369,9 +389,15 @@ def main(argv=None):
     success or 2 for malformed input or invalid plans. Payloads are never logged,
     written to files, sent to a network, or interpreted as shell commands.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser_class = _StandaloneArgumentParser if _owns_stdout else argparse.ArgumentParser
+    parser = parser_class(description=__doc__, exit_on_error=False)
     parser.add_argument("mode", choices=("generate", "validate"))
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except argparse.ArgumentError as error:
+        message = ("invalid Task Cards mode. Use --help for usage."
+                   if error.argument_name == "mode" else str(error))
+        parser.error(message)
     try:
         # Keep the character limit and avoid the platform's default pipe codec.
         stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="strict")
@@ -396,4 +422,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(_owns_stdout=True))

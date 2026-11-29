@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -537,6 +538,68 @@ class TaskCardWindowsPathTests(unittest.TestCase):
 
 
 class TaskCardStdinTests(unittest.TestCase):
+    def test_real_cli_rejects_invalid_mode_before_reading_stdin(self):
+        """Reject both invalid positional forms without observing stdin."""
+        marker = "INERT_MODE_EXAMPLE"
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for args in ((marker,), ("--", marker)):
+            with self.subTest(args=args), subprocess.Popen(
+                [*command, *args], cwd=ROOT, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as process:
+                try:
+                    # The parent keeps stdin open until the child exits.
+                    self.assertEqual(process.wait(timeout=15), 2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    self.fail("invalid mode waited for stdin")
+                self.assertEqual(process.stdout.read(), b"")
+                errors = process.stderr.read()
+                self.assertNotIn(marker.encode("ascii"), errors)
+                self.assertTrue(errors.rstrip().endswith(
+                    b"error: invalid Task Cards mode. Use --help for usage."))
+
+    def test_standalone_help_reports_unavailable_stdout(self):
+        """Report a broken help pipe for both buffered and unbuffered output."""
+        script = str(ROOT / "scripts/task_cards_a61e2c97.py")
+        for flags, help_flag in (((), "--help"), (("-u",), "-h")):
+            with self.subTest(flags=flags):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    process = subprocess.Popen(
+                        [sys.executable, "-I", "-S", "-B", *flags, script, help_flag],
+                        cwd=ROOT, stdin=subprocess.DEVNULL,
+                        stdout=writer, stderr=subprocess.PIPE,
+                    )
+                finally:
+                    os.close(writer)
+                with process:
+                    try:
+                        _, errors = process.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                        self.fail("standalone help did not exit")
+                self.assertEqual(process.returncode, 1)
+                self.assertEqual(errors.splitlines(), [b"task card output unavailable"])
+
+    def test_imported_help_preserves_caller_stdout(self):
+        """Leave the calling process in control of its output stream."""
+        with io.StringIO() as output:
+            with (patch.object(sys, "stdout", output),
+                  patch.object(sys, "stdin", object()),
+                  patch.object(output, "flush", wraps=output.flush) as flush,
+                  patch.object(output, "close", wraps=output.close) as close,
+                  self.assertRaises(SystemExit) as exit_code):
+                cards.main(["--help"])
+            self.assertEqual(exit_code.exception.code, 0)
+            self.assertIn("usage:", output.getvalue())
+            flush.assert_not_called()
+            close.assert_not_called()
+
     def test_real_cli_reads_utf8_independent_of_locale(self):
         owner = "M\u00fcnchen"
         task = task_slice("review", owner=owner, writes={"work/caf\u00e9.py": owner})
