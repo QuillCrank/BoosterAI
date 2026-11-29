@@ -361,6 +361,16 @@ def _validation_request_fits(source, bundle):
     return True
 
 
+def _report_stdout_failure(output):
+    """Close failed standalone stdout and report the fixed diagnostic."""
+    # Prevent a second flush of the failed stream during shutdown.
+    try:
+        output.close()
+    except OSError:
+        pass
+    print("task card output unavailable", file=sys.stderr)
+
+
 class _StandaloneArgumentParser(argparse.ArgumentParser):
     """Report a failed help write through the standalone CLI."""
 
@@ -372,12 +382,7 @@ class _StandaloneArgumentParser(argparse.ArgumentParser):
         try:
             print(self.format_help(), file=output, end="", flush=True)
         except OSError:
-            # Prevent a second flush of the failed stream during shutdown.
-            try:
-                output.close()
-            except OSError:
-                pass
-            print("task card output unavailable", file=sys.stderr)
+            _report_stdout_failure(output)
             self.exit(1)
 
 
@@ -386,7 +391,8 @@ def main(argv=None, *, _owns_stdout=False):
 
     ``generate`` reads a UTF-8 source object from stdin; ``validate`` reads an object
     with exactly ``source`` and ``bundle``. Emit JSON to stdout and return 0 on
-    success or 2 for malformed input or invalid plans. Payloads are never logged,
+    success or 2 for malformed input or invalid plans. A standalone invocation
+    returns 1 when its result cannot be written. Payloads are never logged,
     written to files, sent to a network, or interpreted as shell commands.
     """
     parser_class = _StandaloneArgumentParser if _owns_stdout else argparse.ArgumentParser
@@ -403,6 +409,8 @@ def main(argv=None, *, _owns_stdout=False):
         stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="strict")
         try:
             raw = stream.read(_MAX_STDIN + 1)
+        except OSError:
+            raise ValueError("unable to read stdin") from None
         finally:
             stream.detach()
         _require(len(raw) <= _MAX_STDIN, "input too large")
@@ -414,11 +422,21 @@ def main(argv=None, *, _owns_stdout=False):
         else:
             _fields(request, {"source", "bundle"}, "validation request")
             result = validate_cards(request["source"], request["bundle"])
-        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-        return 0
+        response = json.dumps(result, ensure_ascii=True, sort_keys=True)
+        status = 0
     except (ValueError, TypeError, UnicodeError, RecursionError) as error:
-        print(json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True))
-        return 2
+        response = json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True)
+        status = 2
+
+    output = sys.stdout
+    try:
+        print(response, file=output, flush=_owns_stdout)
+    except OSError:
+        if not _owns_stdout:
+            raise
+        _report_stdout_failure(output)
+        return 1
+    return status
 
 
 if __name__ == "__main__":

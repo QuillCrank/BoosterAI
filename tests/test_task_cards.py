@@ -538,6 +538,52 @@ class TaskCardWindowsPathTests(unittest.TestCase):
 
 
 class TaskCardStdinTests(unittest.TestCase):
+    def test_unreadable_stdin_has_a_fixed_error_and_stays_borrowed(self):
+        """Map read failure without exposing the detail or closing caller input."""
+
+        class UnreadableInput(io.BytesIO):
+            def read1(self, size=-1):
+                raise OSError("controlled read failure detail")
+
+        for mode in ("generate", "validate"):
+            with self.subTest(mode=mode), UnreadableInput() as source:
+                output, errors = io.StringIO(), io.StringIO()
+                with (patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
+                      patch.object(sys, "stdout", output),
+                      patch.object(sys, "stderr", errors)):
+                    self.assertEqual(cards.main([mode]), 2)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {"valid": False, "error": "unable to read stdin"})
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(source.closed)
+
+    def test_result_output_failure_respects_stream_ownership(self):
+        """Only standalone result delivery closes an unavailable output stream."""
+        source = source_graph()
+        requests = (("generate", source),
+                    ("validate", {"source": source, "bundle": cards.generate_cards(source)}),
+                    ("generate", {}))
+        for mode, request in requests:
+            for owns_stdout in (False, True):
+                with self.subTest(mode=mode, owns_stdout=owns_stdout, invalid=not request):
+                    raw = io.BytesIO(json.dumps(request).encode("utf-8"))
+                    output, errors = io.StringIO(), io.StringIO()
+                    with (patch.object(sys, "stdin", SimpleNamespace(buffer=raw)),
+                          patch.object(sys, "stdout", output),
+                          patch.object(sys, "stderr", errors),
+                          patch.object(output, "write", side_effect=OSError("controlled write detail")),
+                          patch.object(output, "flush", wraps=output.flush) as flush):
+                        if owns_stdout:
+                            self.assertEqual(cards.main([mode], _owns_stdout=True), 1)
+                        else:
+                            with self.assertRaisesRegex(OSError, "controlled write detail"):
+                                cards.main([mode])
+                    self.assertEqual(output.closed, owns_stdout)
+                    self.assertFalse(raw.closed)
+                    flush.assert_not_called()
+                    expected = "task card output unavailable\n" if owns_stdout else ""
+                    self.assertEqual(errors.getvalue(), expected)
+
     def test_real_cli_rejects_invalid_mode_before_reading_stdin(self):
         """Reject both invalid positional forms without observing stdin."""
         marker = "INERT_MODE_EXAMPLE"
