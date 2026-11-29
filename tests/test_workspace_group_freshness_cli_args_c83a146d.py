@@ -8,7 +8,7 @@ import runpy
 from pathlib import Path
 import sys
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,10 +46,11 @@ class FreshnessCliArgumentTest(unittest.TestCase):
         for args in (('--help',), result_args):
             for label, write, flush_error in cases:
                 with self.subTest(args=args, label=label):
-                    output = Mock(spec=io.TextIOBase)
-                    output.write.side_effect = write
-                    output.flush.side_effect = flush_error
+                    output = io.StringIO()
                     with (
+                        patch.object(output, 'write', side_effect=write) as write_output,
+                        patch.object(output, 'flush', side_effect=flush_error) as flush_output,
+                        patch.object(output, 'close', wraps=output.close) as close_output,
                         patch.object(sys, 'argv', [str(SCRIPT), *args]),
                         patch.object(sys, 'stdout', output),
                         redirect_stderr(io.StringIO()) as stderr,
@@ -60,9 +61,9 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                     self.assertEqual(caught.exception.code, 1)
                     self.assertEqual(stderr.getvalue(),
                                      '{"status": "ERROR", "error": "output_unavailable"}\n')
-                    output.write.assert_called_once()
-                    self.assertEqual(output.flush.call_count, int(flush_error is not None))
-                    output.close.assert_not_called()
+                    write_output.assert_called_once()
+                    self.assertEqual(flush_output.call_count, int(flush_error is not None))
+                    close_output.assert_not_called()
 
     def test_unknown_arguments_are_not_echoed(self):
         unknown = '--fictional-option'
