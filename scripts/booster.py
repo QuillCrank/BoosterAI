@@ -36,6 +36,41 @@ def reject_json_constant(_value):
     raise ValueError('non-finite JSON number')
 
 
+def _read_complete_text(path, encoding, changed_message):
+    """Return complete bytes, decoded text and opening metadata for a document."""
+    with path.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if stat.S_ISREG(opened.st_mode):
+            # Use the raw stream so read-ahead cannot exceed the growth probe.
+            raw = stream.raw
+            remaining = opened.st_size + 1
+            chunks = []
+            while remaining:
+                chunk = raw.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            current = os.fstat(stream.fileno())
+            # A complete unchanged file leaves only the probe byte unread.
+            require(remaining == 1 and opened.st_size == current.st_size
+                    and opened.st_mtime_ns == current.st_mtime_ns,
+                    changed_message)
+            document = b''.join(chunks)
+            del chunks
+        else:
+            document = stream.read()
+    text = document.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+    return document, text, opened
+
+
+def _read_plan_text(path):
+    """Read a UTF-8 plan, rejecting an incomplete or changed regular file."""
+    _, text, _ = _read_complete_text(path, 'utf-8-sig', 'plan file changed while reading')
+    return text
+
+
+
 def instant(value):
     require(isinstance(value, str), 'timestamp must be string')
     result = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
@@ -621,12 +656,22 @@ def check_codex_entry(text, expected_fields):
     return True
 
 
+def _read_self_check_document(path, label):
+    try:
+        return _read_complete_text(path, 'utf-8', f'{label} file changed while reading')
+    except OSError:
+        raise ValueError(f'{label} file unreadable') from None
+    except UnicodeDecodeError:
+        raise ValueError(f'invalid {label} UTF-8') from None
+
+
+
 def self_check(root):
     """Check the package's narrow frontmatter and bundled route contract."""
     root = checked_root(root, 'package')
     require(sys.version_info >= (3, 10), 'Python 3.10 or newer required')
     canonical = checked(root, 'SKILL.md')
-    text = canonical.read_text(encoding='utf-8')
+    canonical_body, text, opened = _read_self_check_document(canonical, 'canonical skill')
     require(text.startswith('---\n'), 'frontmatter must begin with ---')
     parts = text.split('---\n', 2)
     require(len(parts) == 3, 'frontmatter terminator missing')
@@ -667,19 +712,33 @@ def self_check(root):
                      'tests/test_repo_temp.py', 'tests/test_find_directory.py', 'README.md'):
         require(checked(root, resource).is_file(), 'missing package file: ' + resource)
     registration = checked(root, '.agents/skills/booster-ai/SKILL.md')
+    documents = [(canonical, opened, 'canonical skill')]
     if registration.exists():
         require(registration.is_file(), 'Codex registration is not a file')
-        check_codex_entry(registration.read_text(encoding='utf-8'), fields)
+        _, registration_text, registration_opened = _read_self_check_document(registration, 'Codex registration')
+        check_codex_entry(registration_text, fields)
         target = (registration.parent / '../../../SKILL.md').resolve(strict=True)
         require(target == canonical.resolve(), 'Codex registration resolves to a different source')
-        target_hash = digest(target)
+        documents.append((registration, registration_opened, 'Codex registration'))
         registration_status = 'present_valid'
     else:
         registration_status = 'not_present'
-        target_hash = None
+    for path, original, label in documents:
+        changed_message = f'{label} file changed while checking'
+        try:
+            current = path.stat()
+        except FileNotFoundError:
+            raise ValueError(changed_message) from None
+        except OSError:
+            raise ValueError(f'{label} file unreadable') from None
+        require((original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns)
+                == (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns),
+                changed_message)
+    canonical_hash = hashlib.sha256(canonical_body).hexdigest()
+    target_hash = canonical_hash if registration_status == 'present_valid' else None
     return {'valid': True, 'validator': 'bundled-stdlib', 'references_checked': resources,
             'python_version': '.'.join(str(n) for n in sys.version_info[:3]),
-            'canonical_source_sha256': digest(canonical), 'registration_target_sha256': target_hash,
+            'canonical_source_sha256': canonical_hash, 'registration_target_sha256': target_hash,
             'codex_repo_registration': registration_status, 'agent_discovery_verified': False}
 
 def runtime_check(language, observed_version=None, requested_version=None):
@@ -777,7 +836,12 @@ def main():
             root = roots[0] if roots else str(Path(__file__).resolve().parents[1])
             result = self_check(root)
         elif args.command == 'validate':
-            plan_text = Path(args.plan).read_text(encoding='utf-8-sig')
+            try:
+                plan_text = _read_plan_text(Path(args.plan))
+            except OSError:
+                raise ValueError('plan file unreadable') from None
+            except UnicodeDecodeError:
+                raise ValueError('invalid plan UTF-8') from None
             try:
                 plan = json.loads(plan_text, object_pairs_hook=unique_json_object,
                                   parse_constant=reject_json_constant)
