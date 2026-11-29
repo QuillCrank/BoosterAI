@@ -6,6 +6,7 @@ semantic atomicity, or turn a cyclic control-flow graph into an execution DAG.
 """
 
 import argparse
+from copy import deepcopy
 import importlib.util
 import json
 from pathlib import Path
@@ -179,7 +180,8 @@ def bind_node(document, bundle, node_id, slices):
     ``document`` and ``bundle`` must pass full source-to-draft coverage;
     ``node_id`` selects an existing action, and ``slices`` supplies the existing
     BoosterAI task-card metadata for that one node. Return its validated local
-    card bundle, original control edges and every other unbound source node.
+    card bundle, an independent snapshot of its source, original control
+    edges and every other unbound source node.
     Invalid/missing fields, decisions and conflicts raise ValueError. This does
     not establish semantic coverage, satisfy incoming branch conditions, grant
     execution permission, or prove any acceptance test occurred.
@@ -194,7 +196,7 @@ def bind_node(document, bundle, node_id, slices):
     cards = _TASKS.generate_cards(source)
     _TASKS.validate_cards(source, cards)
     return {"node_id": node_id, "source_sha256": graph["source_sha256"],
-            "diagram_sha256": graph["diagram_sha256"], "card_source": source,
+            "diagram_sha256": graph["diagram_sha256"], "card_source": deepcopy(source),
             "card_bundle": cards,
             "incoming": [dict(edge) for edge in graph["edges"] if edge["to"] == node_id],
             "outgoing": [dict(edge) for edge in graph["edges"] if edge["from"] == node_id],

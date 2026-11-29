@@ -466,6 +466,26 @@ class FlowBindBudgetTests(unittest.TestCase):
             self.assertEqual(flow.bind_node(SYNTHETIC_DOCUMENT, drafts, "C", slices), bound)
 
 
+class FlowBindSnapshotTests(unittest.TestCase):
+    def test_bound_card_source_is_independent_of_caller_slices(self):
+        """Keep the returned source and validated bundle in agreement after edits."""
+        document = '```mermaid\nflowchart TD\nA[Read sample] --> B[Compare sample]\n```\n'
+        bundle = flow.generate_drafts(document)
+        slices = [task_slice("piece")]
+        result = flow.bind_node(document, bundle, "A", slices)
+        expected = copy.deepcopy(slices)
+        bound_slices = result["card_source"]["nodes"][0]["slices"]
+
+        slices[0]["inputs"].append("Later caller input")
+        slices[0]["real_test"]["expected"] = "Later caller expectation"
+        self.assertEqual(bound_slices, expected)
+        self.assertTrue(flow._TASKS.validate_cards(result["card_source"], result["card_bundle"])["valid"])
+
+        bound_slices[0]["file_owners"]["work/piece.py"] = "Another owner"
+        self.assertEqual(slices[0]["file_owners"], expected[0]["file_owners"])
+
+
+
 class FlowCardsOutputTests(unittest.TestCase):
     def test_cli_help_reports_unavailable_stdout(self):
         command = [sys.executable, "-I", "-S", "-B"]
