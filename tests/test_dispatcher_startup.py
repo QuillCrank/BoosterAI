@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from copy import deepcopy
+from decimal import MAX_EMAX, MIN_ETINY
 import hashlib
 import json
 from pathlib import Path
@@ -147,6 +148,49 @@ class DispatcherStartupTests(unittest.TestCase):
         self.assertEqual(result.stderr, '')
         self.assertEqual(json.loads(result.stdout), {'status': 'RECONCILE'})
         self.assertFalse((self.project / '_boosterAI').exists())
+
+    def test_quota_decimal_limits_match_the_standard_library_backends(self):
+        event = self.quota_event()
+        event['checkpointed'] = True
+        raw = json.dumps(event)
+        weekly = '"usedPercent": 97'
+        self.assertIn(weekly, raw)
+        # A fresh child loads decimal's normal fallback when _decimal is unavailable.
+        pure_decimal_entry = (
+            'import runpy, sys; sys.modules["_decimal"] = None; '
+            'from decimal import Decimal; from _pydecimal import Decimal as PureDecimal; '
+            'assert Decimal is PureDecimal; runpy.run_path(sys.argv.pop(1), run_name="__main__")'
+        )
+        tokens = (
+            ('1e+99999999999999999999999', 'RECONCILE'),
+            ('1e-99999999999999999999999', 'RECONCILE'),
+            (f'0e{MAX_EMAX + 1}', 'RECONCILE'),
+            (f'12e{MAX_EMAX}', 'RECONCILE'),
+            (f'1.0e{MIN_ETINY}', 'RECONCILE'),
+            (f'0.0e{MAX_EMAX + 1}', 'RESUME_ELIGIBLE'),
+            (f'1e{MAX_EMAX}', 'RESUME_ELIGIBLE'),
+            (f'1e{MIN_ETINY}', 'RESUME_ELIGIBLE'),
+            ('1e1000', 'RESUME_ELIGIBLE'),
+            ('"1e99999999999999999999999"', 'RESUME_ELIGIBLE'),
+            ('9.7e1', 'QUOTA_HOLD'),
+        )
+        for backend in ((), ('-c', pure_decimal_entry)):
+            for token, status in tokens:
+                with self.subTest(pure_decimal=bool(backend), token=token):
+                    result = subprocess.run(
+                        [sys.executable, '-I', '-S', '-B', *backend, str(ENTRY), 'quota-check'],
+                        cwd=self.project, input=raw.replace(weekly, '"usedPercent": ' + token),
+                        text=True, encoding='utf-8', capture_output=True, check=True, timeout=10)
+                    self.assertEqual(result.stderr, '')
+                    self.assertEqual(json.loads(result.stdout), {'status': status})
+        self.assertFalse((self.project / '_boosterAI').exists())
+        self.run_entry('stop')
+        stopped = subprocess.run(
+            [sys.executable, '-I', '-S', '-B', '-c', pure_decimal_entry, str(ENTRY), 'quota-check'],
+            cwd=self.project, input=raw.replace(weekly, '"usedPercent": ' + tokens[0][0]),
+            text=True, encoding='utf-8', capture_output=True, check=True, timeout=10)
+        self.assertEqual(stopped.stderr, '')
+        self.assertEqual(json.loads(stopped.stdout), {'status': 'STOPPED'})
 
     def test_quota_is_routed_on_startup_and_cannot_override_stop(self):
         reply = self.run_entry('hook', event=self.event())['hookSpecificOutput']['additionalContext']

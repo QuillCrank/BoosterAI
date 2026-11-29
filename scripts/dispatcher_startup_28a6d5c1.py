@@ -2,7 +2,7 @@
 
 import argparse
 from contextlib import closing
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, MAX_EMAX, MIN_ETINY
 import json
 import os
 from pathlib import Path
@@ -239,6 +239,16 @@ def manage_pool(project, values, raw):
         return result
 
 
+def parse_quota_float(token):
+    """Parse a decimal within the exact range shared by both Decimal backends."""
+    number = Decimal(token)
+    # The pure-Python backend does not enforce the C backend's exponent limits.
+    if (not number.is_finite() or number.adjusted() > MAX_EMAX
+            or number.as_tuple().exponent < MIN_ETINY):
+        raise ValueError('invalid quota observation')
+    return number
+
+
 def quota_check(project, raw):
     """Read the project STOP state before evaluating a host-supplied quota observation."""
     if status(project)['status'] == 'STOPPED':
@@ -246,7 +256,8 @@ def quota_check(project, raw):
     if len(raw) > EVENT_LIMIT:
         raise ValueError('oversized quota observation')
     try:
-        request = json.loads(raw, object_pairs_hook=harness_state._object, parse_float=Decimal,
+        request = json.loads(raw, object_pairs_hook=harness_state._object,
+                             parse_float=parse_quota_float,
                              parse_constant=harness_state._invalid_constant)
     except InvalidOperation as error:
         raise ValueError('invalid quota observation') from error
