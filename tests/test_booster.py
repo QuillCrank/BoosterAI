@@ -231,6 +231,25 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
                 with self.subTest(target=target, label=label):
                     self.assertEqual(check(f'[{label}]({target})'), expected)
 
+    def test_uri_autolinks_do_not_supply_or_duplicate_routes(self):
+        target = 'references/operating-algorithm.md'
+        visible = f'[Workflow]({target})'
+        hidden = f'<https://example.test/[Workflow]({target})>'
+        self.assertEqual(self._check_bundled_body(hidden), (1, {'error': 'no bundled references'}))
+        status, report = self._check_bundled_body(f'{hidden} {visible}')
+        self.assertEqual((status, report['references_checked']), (0, [target]))
+
+        canonical = '[Canonical](../../../SKILL.md)'
+        hidden_canonical = f'<custom+scheme:example/{canonical}>'
+        self.assertEqual(self._check_registration_body(hidden_canonical),
+                         (1, {'error': 'Codex registration is missing its canonical skill link'}))
+        status, report = self._check_registration_body(f'{hidden_canonical} {canonical}')
+        self.assertEqual((status, report['codex_repo_registration']), (0, 'present_valid'))
+
+        path = 'references/example<xx:marker>.md'
+        self.assertEqual(b.plain_link_targets(f'[Workflow]({path})', r'\]\((references/[^)]+)\)'),
+                         [path])
+
     def test_malformed_destinations_do_not_hide_or_add_routes(self):
         routes = (
             (self._check_bundled_body, 'references/operating-algorithm.md'),
