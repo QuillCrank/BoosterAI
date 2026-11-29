@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -108,6 +110,63 @@ class DirectoryFinderTests(unittest.TestCase):
         drives = finder.windows_local_drives()
         self.assertTrue(drives)
         self.assertIn(ROOT.anchor.upper(), [d.upper() for d in drives])
+
+
+
+class DirectoryFinderOutputContractTests(unittest.TestCase):
+    def test_embedded_results_leave_buffering_to_caller(self):
+        """Preserve the legacy writes and defer flushing the caller's stream."""
+        for inherited in (False, True):
+            destination = StringIO()
+            original = destination if inherited else sys.__stdout__
+            with (
+                self.subTest(inherited=inherited),
+                patch.object(sys, '__stdout__', original),
+                patch.object(destination, 'write', wraps=destination.write) as writes,
+                patch.object(destination, 'flush', side_effect=AssertionError) as flush,
+                patch.object(finder, 'find_named_directories', return_value={'complete': True, 'matches': []}),
+                redirect_stdout(destination),
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(finder.main(['--name', 'SampleFolder', '--root', 'references']), 1)
+                self.assertFalse(destination.closed)
+                self.assertEqual(stderr.getvalue(), '')
+                self.assertEqual([call.args[0] for call in writes.call_args_list],
+                                 [destination.getvalue().rstrip('\n'), '\n'])
+                self.assertTrue(json.loads(destination.getvalue())['complete'])
+                flush.assert_not_called()
+
+    def test_embedded_result_write_failure_preserves_diagnostic(self):
+        """A failing write preserves the importing caller's existing diagnostic."""
+        destination = StringIO()
+        with (
+            patch.object(destination, 'write', side_effect=OSError('fixture write failure')),
+            patch.object(finder, 'find_named_directories', return_value={'complete': True, 'matches': []}),
+            redirect_stdout(destination),
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(finder.main(['--name', 'SampleFolder', '--root', 'references']), 2)
+        self.assertFalse(destination.closed)
+        self.assertEqual(stderr.getvalue(), '{"error": "fixture write failure"}\n')
+
+    def test_embedded_help_leaves_buffering_to_caller(self):
+        """The importing caller controls when its help output is flushed."""
+        destination = StringIO()
+        with (
+            patch.object(sys, '__stdout__', destination),
+            patch.object(destination, 'flush', side_effect=AssertionError) as flush,
+            patch.object(finder, 'find_named_directories', side_effect=AssertionError) as search,
+            redirect_stdout(destination),
+            redirect_stderr(StringIO()) as stderr,
+            self.assertRaises(SystemExit) as status,
+        ):
+            finder.main(['--help'])
+        self.assertEqual(status.exception.code, 0)
+        self.assertFalse(destination.closed)
+        self.assertTrue(destination.getvalue().startswith('usage:'))
+        self.assertEqual(stderr.getvalue(), '')
+        flush.assert_not_called()
+        search.assert_not_called()
 
 
 if __name__ == '__main__':

@@ -108,13 +108,40 @@ def windows_local_drives():
     return drives
 
 
+def _report_stdout_failure(message):
+    """Report a write error and close only the standalone program's failed output."""
+    if __name__ == '__main__' and sys.stdout is sys.__stdout__:
+        try:
+            sys.stdout.close()
+        except OSError:
+            pass
+    print(json.dumps({'error': message}), file=sys.stderr)
+
+
+class _FinderArgumentParser(argparse.ArgumentParser):
+    """Use checked stdout for the command's standard help entry."""
+
+    def print_help(self, file=None):
+        """Write the normal help text and detect a failed default output flush."""
+        stdout = sys.stdout
+        if __name__ != '__main__' or file is not None or not stdout:
+            return super().print_help(file)
+        try:
+            stdout.write(self.format_help())
+            stdout.flush()
+        except OSError:
+            _report_stdout_failure('unable to write search help')
+            self.exit(2)
+
+
 def main(argv=None):
     """Parse the requested scope, execute a read-only search and emit JSON results.
 
     Exit 0 for a complete match, 1 for a complete search without a match, 2 for
-    invalid or incomplete results, and 130 when interrupted. Roots must be explicit.
+    invalid, incomplete or unwritable results, and 130 when interrupted.
+    Roots must be explicit. Imported callers control stdout buffering.
     """
-    parser = argparse.ArgumentParser(description='Find a folder by its exact name without following links.')
+    parser = _FinderArgumentParser(description='Find a folder by its exact name without following links.')
     parser.add_argument('--name', required=True, help='exact folder name')
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument('--root', action='append', metavar='PATH', help='authorized root; repeat for multiple roots')
@@ -124,7 +151,15 @@ def main(argv=None):
         roots = windows_local_drives() if args.all_local_drives else args.root
         result = find_named_directories(roots, args.name)
         result = {'name': args.name, 'roots': roots, **result}
-        print(json.dumps(result, indent=2, ensure_ascii=True))
+        output = json.dumps(result, indent=2, ensure_ascii=True)
+        if __name__ == '__main__':
+            try:
+                print(output, flush=True)
+            except OSError:
+                _report_stdout_failure('unable to write search results')
+                return 2
+        else:
+            print(output)
         if not result['complete']:
             return 2
         return 0 if result['matches'] else 1
