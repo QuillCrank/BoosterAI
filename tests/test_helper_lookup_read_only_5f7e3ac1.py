@@ -79,6 +79,37 @@ class HelperLookupReadOnlyTests(unittest.TestCase):
             "actual_runtime_retest_required_when_target_changes": True,
         })
 
+    def test_code_outside_selected_version_stops_before_file_checks(self):
+        """Reject a misplaced code reference before checking either digest."""
+        records = ROOT / "_boosterAI"
+        metadata = {
+            "format": "boosterai-helper-v1",
+            "name": "example",
+            "version": "1.0.0",
+            "evidence": "evidence/example.json",
+            "code_sha256": "a" * 64,
+            "evidence_sha256": "a" * 64,
+        }
+        for code in (
+            "helpers/example/2.0.0/code.py",
+            "helpers/other/1.0.0/code.py",
+            "helpers/example/1.0.01/code.py",
+            "helpers/example/1.0.0",
+        ):
+            metadata_path = Mock(spec=Path)
+            metadata_path.read_text.return_value = json.dumps({**metadata, "code": code})
+            with (
+                self.subTest(code=code),
+                patch.object(PROJECT_TOOLS, "workspace", return_value=records),
+                patch.object(PROJECT_TOOLS, "safe", return_value=metadata_path) as safe,
+                patch.object(PROJECT_TOOLS, "sha", return_value=metadata["code_sha256"]) as sha,
+            ):
+                with self.assertRaisesRegex(ValueError, "^invalid helper metadata$"):
+                    PROJECT_TOOLS.helper_check(ROOT, "example", "1.0.0")
+
+                safe.assert_called_once_with(records, "helpers/example/1.0.0/metadata.json")
+                sha.assert_not_called()
+
     def test_default_workspace_still_requests_creation(self):
         records = Mock(spec=Path)
         with patch.object(PROJECT_TOOLS, "safe", return_value=records) as safe:
