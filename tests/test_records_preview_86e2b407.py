@@ -259,6 +259,45 @@ class RecordsPreviewTests(unittest.TestCase):
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
 
+    def test_quoted_paragraphs_keep_protection_across_unmarked_continuation(self):
+        for quote in (">\tQuoted prose.", "> > Quoted prose.", "> > Quoted prose.\n> ====",
+                      "> Quoted prose.\n> [ref]: /target",
+                      "> Quoted prose.\nMarkerless continuation.\n> [ref]: /target"):
+            with self.subTest(quote=quote):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{quote}\nBuild\n====\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+        report = self.run_preview(
+            "# Todo\n## Evidence\n\n>> Quoted prose.\n\nBuild\n====\n\n"
+            "- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["candidates"], [{"reference_line": 9, "repeated_lines": [10]}])
+
+    def test_quoted_nonparagraph_blocks_allow_top_level_setext(self):
+        for quote in ("> > ## Quoted heading", "> > ---", ">\t>\t## Quoted heading",
+                      "> Heading\n> ====", "> Heading\n> ----", "> [ref]: /target",
+                      ">\t\tQuoted code.", "> > ~~~\n> > Code.\n> > ~~~",
+                      "> ~~~\n> > Literal.\n> ~~~", "> ~~~\n> Unclosed code."):
+            with self.subTest(quote=quote):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\n{quote}\nEvidence\n--------\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+    def test_ambiguous_quoted_list_declines_deciding_a_setext_boundary(self):
+        report = self.run_preview(
+            "# Todo\n## Evidence\n\n> - Quoted list item.\nBuild\n====\n\n"
+            "- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")
+        self.assertEqual(report["candidates"], [])
+
     def test_declines_markup_without_claiming_it_was_reviewed(self):
         report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
         self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")

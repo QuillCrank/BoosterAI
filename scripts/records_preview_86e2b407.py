@@ -20,7 +20,7 @@ LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)])[ \t]{1,4}(?=[^ \t])")
 PARAGRAPH_TEXT = re.compile(r"^ {0,3}\S")
 EMPTY_LIST_ITEM = re.compile(r"^ {0,3}([-+*]|[0-9]{1,9}[.)])[ \t]*$")
 REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^]\n]+\]:")
-QUOTE = re.compile(r"^ {0,3}>")
+QUOTE = re.compile(r" {0,3}> ?")
 THEMATIC_BREAK = re.compile(r"^ {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ROW = re.compile(r"^- \[ \] [A-Za-z0-9][A-Za-z0-9 .,;:!?'/+()_-]{0,159}$")
@@ -32,25 +32,61 @@ PROTECTED = re.compile(
 )
 
 
-def may_continue_container(line, list_indent):
-    """Recognize paragraph text that can continue without a container marker."""
-    quote = QUOTE.match(line)
-    if quote:
-        text = line[quote.end():].removeprefix(" ")
-    elif list_indent:
-        item = LIST_ITEM.match(line)
-        if item:
-            text = line[item.end():]
-        elif line.startswith(" " * list_indent):
-            text = line[list_indent:]
-        else:
-            return False
+def may_continue_list(line, list_indent):
+    """Recognize list paragraph text that can continue without indentation."""
+    if not list_indent:
+        return False
+    item = LIST_ITEM.match(line)
+    if item:
+        text = line[item.end():]
+    elif line.startswith(" " * list_indent):
+        text = line[list_indent:]
     else:
         return False
     return bool(PARAGRAPH_TEXT.match(text) and not (
         HEADING.fullmatch(text) or FENCE.fullmatch(text) or THEMATIC_BREAK.fullmatch(text)
         or EMPTY_LIST_ITEM.fullmatch(text) or REFERENCE_DEFINITION.match(text)
     ))
+
+
+def quoted_context(line, paragraph_depth, fence):
+    """Track whether a marked quote line leaves an open paragraph or code fence."""
+    line = line.expandtabs(4)
+    depth = offset = 0
+    # Inside a quoted fence, extra markers at the same depth belong to code.
+    while fence is None or depth < fence[0]:
+        marker = QUOTE.match(line, offset)
+        if marker is None:
+            break
+        depth += 1
+        offset = marker.end()
+    text = line[offset:]
+    marker = FENCE.fullmatch(text)
+    if fence is not None and depth == fence[0]:
+        token = fence[1]
+        if marker and marker[1][0] == token[0] and len(marker[1]) >= len(token) and not marker[2].strip():
+            return 0, None
+        return 0, fence
+    if marker and (marker[1][0] == "~" or marker[1][0] not in marker[2]):
+        return 0, (depth, marker[1])
+    # An underline can close a paragraph only at the depth that started it.
+    if (not text.strip(" ") or HEADING.fullmatch(text) or THEMATIC_BREAK.fullmatch(text)
+            or (depth == paragraph_depth and SETEXT.fullmatch(text))):
+        return 0, None
+    if paragraph_depth is None:
+        return None, None
+    continues = 0 < depth <= paragraph_depth
+    item = LIST_ITEM.match(text)
+    if ((item and (not continues or item[1] is None or int(item[1]) == 1))
+            or (not continues and EMPTY_LIST_ITEM.fullmatch(text))
+            or re.match(r"^ {0,3}<(?:/?[A-Za-z]|[!?])", text)):
+        # Mixed list or HTML context needs more block state than this preview tracks.
+        return None, None
+    if continues:
+        return paragraph_depth, None
+    if PARAGRAPH_TEXT.match(text) and not REFERENCE_DEFINITION.match(text):
+        return depth, None
+    return 0, None
 
 
 def candidate_lines(lines):
@@ -61,6 +97,8 @@ def candidate_lines(lines):
     paragraph_start = None
     container_paragraph = False
     setext_end = -2
+    quote_paragraph = 0
+    quote_fence = None
     for index, line in enumerate(lines):
         before = lines[index - 1] if index else ""
         marker = FENCE.fullmatch(line)
@@ -83,15 +121,26 @@ def candidate_lines(lines):
         if marker:
             fence = marker[1]
             paragraph_start = None
+            quote_paragraph, quote_fence = 0, None
             continue
         # Do not assume Markdown context inside raw HTML or multiline comments.
         if "<!--" in line or re.match(r"^ {0,3}<(?:/?[A-Za-z]|[!?])", line):
             return None
+        if not list_indent and QUOTE.match(line):
+            quote_paragraph, quote_fence = quoted_context(line, quote_paragraph, quote_fence)
+            paragraph_start = None
+            continue
+        preceding_quote = quote_paragraph
+        quote_paragraph, quote_fence = 0, None
         heading = HEADING.fullmatch(line)
         underline = None
-        if paragraph_start is not None and not container_paragraph and not list_indent:
+        if paragraph_start is not None and not list_indent:
             # An underline closes a paragraph before dashes can start a thematic break.
             underline = SETEXT.fullmatch(line)
+            if underline and container_paragraph is None:
+                return None
+            if container_paragraph:
+                underline = None
         if heading or underline:
             # A heading inside a list item does not change the enclosing section.
             if list_indent:
@@ -110,22 +159,26 @@ def candidate_lines(lines):
             continue
         if not list_indent:
             item = LIST_ITEM.match(line)
+            paragraph_open = paragraph_start is not None or preceding_quote != 0
             # An ordered list can interrupt a paragraph only when it starts at 1.
-            if QUOTE.match(line) or THEMATIC_BREAK.fullmatch(line):
+            if THEMATIC_BREAK.fullmatch(line):
                 paragraph_start = None
-            elif item and (paragraph_start is None or item[1] is None or int(item[1]) == 1):
+            elif item and (not paragraph_open or item[1] is None or int(item[1]) == 1):
                 list_indent = len(line[:item.end()].expandtabs(4))
                 paragraph_start = None
-            elif paragraph_start is None and (empty_item := EMPTY_LIST_ITEM.fullmatch(line)):
+            elif not paragraph_open and (empty_item := EMPTY_LIST_ITEM.fullmatch(line)):
                 # An empty item cannot interrupt a paragraph.
                 list_indent = empty_item.end(1) + 1
                 empty_item_blanks = 0
             elif not line.strip(" \t"):
                 paragraph_start = None
-            elif paragraph_start is None and PARAGRAPH_TEXT.match(line) and not REFERENCE_DEFINITION.match(line):
-                paragraph_start = index
-                # Unmarked continuation of a quote or list cannot supply a top-level heading.
-                container_paragraph = may_continue_container(before, dedented_list)
+            elif paragraph_open or (PARAGRAPH_TEXT.match(line) and not REFERENCE_DEFINITION.match(line)):
+                if paragraph_start is None:
+                    paragraph_start = index
+                    # An unmarked container continuation cannot open a top-level heading.
+                    container_paragraph = (None if preceding_quote is None else
+                                           bool(preceding_quote or may_continue_list(before, dedented_list)))
+                quote_paragraph = preceding_quote
         if not sections or any(section[2] for section in sections):
             continue
         after = lines[index + 1] if index + 1 < len(lines) else ""
