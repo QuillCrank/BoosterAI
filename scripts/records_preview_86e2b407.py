@@ -15,13 +15,13 @@ from project_tools import safe
 
 LIMIT = 8 * 1024 * 1024
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
-LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)]) {1,4}(?=[^ \t])")
+SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)])[ \t]{1,4}(?=[^ \t])")
 PARAGRAPH_TEXT = re.compile(r"^ {0,3}\S")
 EMPTY_LIST_ITEM = re.compile(r"^ {0,3}([-+*]|[0-9]{1,9}[.)])[ \t]*$")
 REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^]\n]+\]:")
-PARAGRAPH_BOUNDARY = re.compile(
-    r"^ {0,3}(?:>|(?:-+|=+|([*_-])(?:[ \t]*\1){2,})[ \t]*$)"
-)
+QUOTE = re.compile(r"^ {0,3}>")
+THEMATIC_BREAK = re.compile(r"^ {0,3}([*_-])(?:[ \t]*\1){2,}[ \t]*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ROW = re.compile(r"^- \[ \] [A-Za-z0-9][A-Za-z0-9 .,;:!?'/+()_-]{0,159}$")
 PROTECTED = re.compile(
@@ -32,13 +32,37 @@ PROTECTED = re.compile(
 )
 
 
+def may_continue_container(line, list_indent):
+    """Recognize paragraph text that can continue without a container marker."""
+    quote = QUOTE.match(line)
+    if quote:
+        text = line[quote.end():].removeprefix(" ")
+    elif list_indent:
+        item = LIST_ITEM.match(line)
+        if item:
+            text = line[item.end():]
+        elif line.startswith(" " * list_indent):
+            text = line[list_indent:]
+        else:
+            return False
+    else:
+        return False
+    return bool(PARAGRAPH_TEXT.match(text) and not (
+        HEADING.fullmatch(text) or FENCE.fullmatch(text) or THEMATIC_BREAK.fullmatch(text)
+        or EMPTY_LIST_ITEM.fullmatch(text) or REFERENCE_DEFINITION.match(text)
+    ))
+
+
 def candidate_lines(lines):
     """Return exact standalone repeats, or None for unsupported markup."""
     sections, groups, fence = [], {}, None
     list_indent = 0
     empty_item_blanks = None
-    paragraph = False
+    paragraph_start = None
+    container_paragraph = False
+    setext_end = -2
     for index, line in enumerate(lines):
+        before = lines[index - 1] if index else ""
         marker = FENCE.fullmatch(line)
         if fence:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
@@ -53,45 +77,59 @@ def candidate_lines(lines):
                     # Two blank lines end an item that has not started its content.
                     list_indent = 0
                     empty_item_blanks = None
+        dedented_list = 0
         if list_indent and line.strip() and not line.startswith(" " * list_indent):
-            list_indent = 0
+            dedented_list, list_indent = list_indent, 0
         if marker:
             fence = marker[1]
-            paragraph = False
+            paragraph_start = None
             continue
         # Do not assume Markdown context inside raw HTML or multiline comments.
         if "<!--" in line or re.match(r"^ {0,3}<(?:/?[A-Za-z]|[!?])", line):
             return None
         heading = HEADING.fullmatch(line)
-        if heading:
+        underline = None
+        if paragraph_start is not None and not container_paragraph and not list_indent:
+            # An underline closes a paragraph before dashes can start a thematic break.
+            underline = SETEXT.fullmatch(line)
+        if heading or underline:
             # A heading inside a list item does not change the enclosing section.
             if list_indent:
                 continue
-            level = len(heading[1])
+            if heading:
+                level = len(heading[1])
+                protected = bool(PROTECTED.search(heading[2] or ""))
+            else:
+                level = 1 if underline[1][0] == "=" else 2
+                protected = any(PROTECTED.search(lines[number])
+                                for number in range(paragraph_start, index))
+                setext_end = index
             sections = [section for section in sections if section[0] < level]
-            sections.append((level, index, bool(PROTECTED.search(heading[2] or ""))))
-            paragraph = False
+            sections.append((level, index, protected))
+            paragraph_start = None
             continue
         if not list_indent:
             item = LIST_ITEM.match(line)
             # An ordered list can interrupt a paragraph only when it starts at 1.
-            if item and (not paragraph or item[1] is None or int(item[1]) == 1):
-                list_indent = item.end()
-                paragraph = False
-            elif not paragraph and (empty_item := EMPTY_LIST_ITEM.fullmatch(line)):
+            if QUOTE.match(line) or THEMATIC_BREAK.fullmatch(line):
+                paragraph_start = None
+            elif item and (paragraph_start is None or item[1] is None or int(item[1]) == 1):
+                list_indent = len(line[:item.end()].expandtabs(4))
+                paragraph_start = None
+            elif paragraph_start is None and (empty_item := EMPTY_LIST_ITEM.fullmatch(line)):
                 # An empty item cannot interrupt a paragraph.
                 list_indent = empty_item.end(1) + 1
                 empty_item_blanks = 0
-            else:
-                paragraph = bool(
-                    PARAGRAPH_TEXT.match(line) and not PARAGRAPH_BOUNDARY.match(line)
-                    and (paragraph or not REFERENCE_DEFINITION.match(line))
-                )
+            elif not line.strip(" \t"):
+                paragraph_start = None
+            elif paragraph_start is None and PARAGRAPH_TEXT.match(line) and not REFERENCE_DEFINITION.match(line):
+                paragraph_start = index
+                # Unmarked continuation of a quote or list cannot supply a top-level heading.
+                container_paragraph = may_continue_container(before, dedented_list)
         if not sections or any(section[2] for section in sections):
             continue
-        before = lines[index - 1] if index else ""
         after = lines[index + 1] if index + 1 < len(lines) else ""
-        if before.strip() and not (ROW.fullmatch(before) or HEADING.fullmatch(before)):
+        if before.strip() and index - 1 != setext_end and not (ROW.fullmatch(before) or HEADING.fullmatch(before)):
             continue
         if after.strip() and not (ROW.fullmatch(after) or HEADING.fullmatch(after)):
             continue

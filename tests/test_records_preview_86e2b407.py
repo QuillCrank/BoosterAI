@@ -202,6 +202,63 @@ class RecordsPreviewTests(unittest.TestCase):
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
 
+    def test_protects_setext_headings_at_both_levels(self):
+        for title in ("Evidence\n--------", "Build\nEvidence\n===", "  Evidence\nNotes\n   -\t",
+                      "Notes\n    Evidence\n---"):
+            with self.subTest(title=title):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\n{title}\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+    def test_setext_headings_separate_repeats_and_respect_heading_levels(self):
+        report = self.run_preview(
+            "# Todo\n## Build\n\n- [ ] Improve menu\n\nOther work\n----------\n\n"
+            "- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["candidates"], [{"reference_line": 9, "repeated_lines": [10]}])
+
+        report = self.run_preview(
+            "# Todo\n## Evidence\n\nBuild\n====\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["candidates"], [{"reference_line": 6, "repeated_lines": [7]}])
+
+        report = self.run_preview("# Evidence\n\nBuild\n-----\n\n- [ ] Improve menu\n- [ ] Improve menu\n")
+        self.assertEqual(report["candidates"], [])
+
+    def test_setext_requires_paragraph_instead_of_thematic_break_or_block(self):
+        for block in ("Evidence\n\n--------", "Evidence\n- - -", "    Evidence\n--------",
+                      "> Evidence\n--------", "- Evidence\n--------", "-\tEvidence\n--------",
+                      "~~~md\nEvidence\n----\n~~~"):
+            with self.subTest(block=block):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\n{block}\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                first_row = 6 + block.count("\n")
+                self.assertEqual(report["candidates"],
+                                 [{"reference_line": first_row, "repeated_lines": [first_row + 1]}])
+
+    def test_container_text_cannot_open_an_unprotected_top_level_setext_heading(self):
+        for block in ("- Update shell\n  Build\n  =====", "> Quoted note.\nBuild\n====",
+                      "- List note.\nBuild\n====", "-\tList note.\nBuild\n===="):
+            with self.subTest(block=block):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{block}\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+    def test_setext_can_follow_non_paragraph_container_blocks(self):
+        for block in ("> ## Quoted heading", "- ## List heading", "> ---", "> ~~~\n> Code.\n> ~~~"):
+            with self.subTest(block=block):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\n{block}\nEvidence\n-----\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
     def test_declines_markup_without_claiming_it_was_reviewed(self):
         report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
         self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")
