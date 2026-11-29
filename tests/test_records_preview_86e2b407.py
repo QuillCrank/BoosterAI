@@ -46,6 +46,34 @@ class RecordsPreviewTests(unittest.TestCase):
         self.assertEqual(report["status"], "REVIEW_ONLY")
         self.assertEqual(report["candidates"], [{"reference_line": 3, "repeated_lines": [4]}])
 
+    def test_separates_indented_heading_occurrences(self):
+        for indent in (1, 2, 3):
+            with self.subTest(indent=indent):
+                heading = " " * indent + "## Build"
+                report = self.run_preview(
+                    "# Todo\n## Build\n\n- [ ] Improve menu\n- [ ] Tune layout\n\nBuild notes.\n\n"
+                    f"{heading}\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [{"reference_line": 10, "repeated_lines": [11]}])
+
+    def test_protects_indented_sections_and_keeps_four_space_code(self):
+        report = self.run_preview(
+            "# Todo\n## Build\n\n  ## Evidence\n   ### Details\n\n"
+            "- [ ] Improve menu\n- [ ] Improve menu\n\n"
+            "## Build\n\n    ## Evidence\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [{"reference_line": 14, "repeated_lines": [15]}])
+
+    def test_nested_heading_does_not_end_protected_section(self):
+        report = self.run_preview(
+            "# Todo\n## Evidence\n\n- [ ] Update shell\n\n  ## Build\n\n"
+            "- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [])
+
     def test_protects_proof_completed_work_and_examples(self):
         report = self.run_preview(
             "# Todo\n## Work\n\n- [ ] Use Q42\n- [ ] Use Q42\n- [ ] Use mN83\n- [ ] Use mN83\n\n"

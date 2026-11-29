@@ -14,7 +14,8 @@ from project_tools import safe
 
 
 LIMIT = 8 * 1024 * 1024
-HEADING = re.compile(r"^(#{1,6}) +(.+?) *#* *$")
+HEADING = re.compile(r"^ {0,3}(#{1,6}) +(.+?) *#* *$")
+LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|[0-9]{1,9}[.)]) {1,4}(?=[^ \t])")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ROW = re.compile(r"^- \[ \] [A-Za-z0-9][A-Za-z0-9 .,;:!?'/+()_-]{0,159}$")
 PROTECTED = re.compile(
@@ -28,12 +29,15 @@ PROTECTED = re.compile(
 def candidate_lines(lines):
     """Return exact standalone repeats, or None for unsupported markup."""
     sections, groups, fence = [], {}, None
+    list_indent = 0
     for index, line in enumerate(lines):
         marker = FENCE.fullmatch(line)
         if fence:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
                 fence = None
             continue
+        if list_indent and line.strip() and not line.startswith(" " * list_indent):
+            list_indent = 0
         if marker:
             fence = marker[1]
             continue
@@ -42,10 +46,15 @@ def candidate_lines(lines):
             return None
         heading = HEADING.fullmatch(line)
         if heading:
+            # A heading inside a list item does not change the enclosing section.
+            if list_indent:
+                continue
             level = len(heading[1])
             sections = [section for section in sections if section[0] < level]
             sections.append((level, index, bool(PROTECTED.search(heading[2]))))
             continue
+        if not list_indent and (item := LIST_ITEM.match(line)):
+            list_indent = item.end()
         if not sections or any(section[2] for section in sections):
             continue
         before = lines[index - 1] if index else ""
