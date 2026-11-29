@@ -9,6 +9,7 @@ import stat
 import sys
 
 
+OUTPUT_ERROR = 'could not write publication scan output\n'
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_FILES = 20000
@@ -36,8 +37,41 @@ class ScanError(ValueError):
         self.index = index
 
 
+def _write_text(stream, text):
+    """Flush rendered text without closing a stream borrowed from an importer."""
+    if stream is None:
+        return False
+    try:
+        print(text, end='', file=stream, flush=True)
+        return True
+    except (OSError, ValueError):
+        # Close owned process streams so interpreter shutdown cannot retry a failed flush.
+        if __name__ == '__main__' and (stream is sys.__stdout__ or stream is sys.__stderr__):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        return False
+
+
+def _emit_output(stream, text):
+    """Report unavailable output using one fixed, non-sensitive diagnostic."""
+    if _write_text(stream, text):
+        return True
+    _write_text(sys.stderr, OUTPUT_ERROR)
+    return False
+
+
 class PrivateParser(argparse.ArgumentParser):
     """Avoid echoing private command-line arguments when parsing fails."""
+
+    def print_help(self, file=None):
+        """Preserve help's stderr fallback and require successful delivery."""
+        stream = sys.stdout if file is None else file
+        if stream is None:
+            stream = sys.stderr
+        if not _emit_output(stream, self.format_help()):
+            self.exit(2)
 
     def error(self, message):
         """Exit with a fixed message, ignoring the parser's potentially private details."""
@@ -134,16 +168,20 @@ def read_checked(path, original, index):
     bytes remain untouched; permission denials have a distinct non-sensitive code.
     """
     try:
-        with path.open('rb') as stream:
+        with path.open('rb', buffering=0) as stream:
             opened = os.fstat(stream.fileno())
             if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                     or (opened.st_dev, opened.st_ino) != (original.st_dev, original.st_ino)):
                 raise ScanError('file_changed', index)
-            content = stream.read(MAX_FILE_BYTES + 1)
-        if len(content) > MAX_FILE_BYTES:
-            raise ScanError('file_too_large', index)
+            content = stream.read(min(opened.st_size, MAX_FILE_BYTES) + 1)
+            # Preserve the size-limit diagnostic when growth crosses the absolute limit.
+            if (len(content) > MAX_FILE_BYTES
+                    or (len(content) > opened.st_size
+                        and os.fstat(stream.fileno()).st_size > MAX_FILE_BYTES)):
+                raise ScanError('file_too_large', index)
         current = path.lstat()
-        if (stat.S_ISLNK(current.st_mode) or getattr(current, 'st_file_attributes', 0) & 0x400
+        if (len(content) != original.st_size
+                or stat.S_ISLNK(current.st_mode) or getattr(current, 'st_file_attributes', 0) & 0x400
                 or current.st_nlink != 1
                 or (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
                 != (original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns)):
@@ -211,6 +249,26 @@ def unique_manifest_object(pairs):
     return result
 
 
+def _read_manifest_bytes(stream):
+    """Read through EOF while holding no more than the manifest byte limit."""
+    if stream is None:
+        raise OSError('standard input is unavailable')
+    raw = bytearray()
+    while True:
+        remaining = MAX_INPUT_BYTES + 1 - len(raw)
+        try:
+            chunk = stream.read(remaining)
+        except ValueError:
+            raise OSError('standard input is unavailable') from None
+        if not isinstance(chunk, bytes):
+            raise OSError('standard input did not return bytes')
+        if not chunk:
+            return raw
+        if len(chunk) >= remaining:
+            raise ScanError('invalid_manifest')
+        raw.extend(chunk)
+
+
 def main(argv=None):
     """Require one nonblank project root before reading a bounded, private stdin manifest."""
     parser = PrivateParser(description=__doc__)
@@ -218,31 +276,28 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if len(args.root) != 1 or not args.root[0].strip():
         parser.error('exactly one project root is required')
+    exit_code = 2
     try:
         root = validated_root(args.root[0])
-        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-        if len(raw) > MAX_INPUT_BYTES:
-            raise ScanError('invalid_manifest')
+        raw = _read_manifest_bytes(getattr(sys.stdin, 'buffer', None))
         try:
             manifest = json.loads(raw.decode('utf-8-sig'),
                                   object_pairs_hook=unique_manifest_object)
         except (UnicodeError, ValueError, RecursionError) as error:
             raise ScanError('invalid_manifest') from error
         result = scan_manifest(root, manifest)
-        print(json.dumps(result, sort_keys=True))
-        return 1 if result['findings'] else 0
+        text = json.dumps(result, sort_keys=True)
+        exit_code = 1 if result['findings'] else 0
     except ScanError as error:
         result = {'status': 'ERROR', 'error': error.code, 'privacy_proven': False}
         if error.index is not None:
             result['file_index'] = error.index
-        print(json.dumps(result, sort_keys=True))
-        return 2
+        text = json.dumps(result, sort_keys=True)
     except PermissionError:
-        print(json.dumps({'status': 'ERROR', 'error': 'access_denied', 'privacy_proven': False}))
-        return 2
+        text = json.dumps({'status': 'ERROR', 'error': 'access_denied', 'privacy_proven': False})
     except OSError:
-        print(json.dumps({'status': 'ERROR', 'error': 'read_failed', 'privacy_proven': False}))
-        return 2
+        text = json.dumps({'status': 'ERROR', 'error': 'read_failed', 'privacy_proven': False})
+    return exit_code if _emit_output(sys.stdout, text + '\n') else 2
 
 
 if __name__ == '__main__':
