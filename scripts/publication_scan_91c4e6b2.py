@@ -9,6 +9,7 @@ import stat
 import sys
 
 
+OUTPUT_ERROR = 'could not write publication scan output\n'
 MAX_INPUT_BYTES = 4 * 1024 * 1024
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_FILES = 20000
@@ -36,8 +37,51 @@ class ScanError(ValueError):
         self.index = index
 
 
+class ClosedStdoutFormatter(argparse.HelpFormatter):
+    """Format arguments without probing a closed stdout for color support."""
+
+    def _set_color(self, color, **kwargs):
+        # Newer argparse probes stdout during formatter construction.
+        super()._set_color(False, **kwargs)
+
+
+def _write_text(stream, text):
+    """Write and flush all text without closing a caller-owned stream."""
+    if stream is None:
+        return False
+    try:
+        if stream.write(text) != len(text):
+            raise OSError('short output write')
+        stream.flush()
+        return True
+    except (OSError, ValueError):
+        # Only the standalone process owns its original streams.
+        if __name__ == '__main__' and (stream is sys.__stdout__ or stream is sys.__stderr__):
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        return False
+
+
+def _emit_output(stream, text):
+    """Return delivery status and issue one fixed diagnostic on failure."""
+    if _write_text(stream, text):
+        return True
+    _write_text(sys.stderr, OUTPUT_ERROR)
+    return False
+
+
 class PrivateParser(argparse.ArgumentParser):
     """Avoid echoing private command-line arguments when parsing fails."""
+
+    def print_help(self, file=None):
+        """Preserve help's stderr fallback and require successful delivery."""
+        stream = sys.stdout if file is None else file
+        if stream is None:
+            stream = sys.stderr
+        if not _emit_output(stream, self.format_help()):
+            self.exit(2)
 
     def error(self, message):
         """Exit with a fixed message, ignoring the parser's potentially private details."""
@@ -213,11 +257,15 @@ def unique_manifest_object(pairs):
 
 def main(argv=None):
     """Require one nonblank project root before reading a bounded, private stdin manifest."""
-    parser = PrivateParser(description=__doc__)
+    parser_options = {}
+    if sys.version_info >= (3, 14) and getattr(sys.stdout, 'closed', False) is True:
+        parser_options = {'color': False, 'formatter_class': ClosedStdoutFormatter}
+    parser = PrivateParser(description=__doc__, **parser_options)
     parser.add_argument('--root', action='append', required=True)
     args = parser.parse_args(argv)
     if len(args.root) != 1 or not args.root[0].strip():
         parser.error('exactly one project root is required')
+    exit_code = 2
     try:
         root = validated_root(args.root[0])
         raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
@@ -229,20 +277,18 @@ def main(argv=None):
         except (UnicodeError, ValueError, RecursionError) as error:
             raise ScanError('invalid_manifest') from error
         result = scan_manifest(root, manifest)
-        print(json.dumps(result, sort_keys=True))
-        return 1 if result['findings'] else 0
+        text = json.dumps(result, sort_keys=True)
+        exit_code = 1 if result['findings'] else 0
     except ScanError as error:
         result = {'status': 'ERROR', 'error': error.code, 'privacy_proven': False}
         if error.index is not None:
             result['file_index'] = error.index
-        print(json.dumps(result, sort_keys=True))
-        return 2
+        text = json.dumps(result, sort_keys=True)
     except PermissionError:
-        print(json.dumps({'status': 'ERROR', 'error': 'access_denied', 'privacy_proven': False}))
-        return 2
+        text = json.dumps({'status': 'ERROR', 'error': 'access_denied', 'privacy_proven': False})
     except OSError:
-        print(json.dumps({'status': 'ERROR', 'error': 'read_failed', 'privacy_proven': False}))
-        return 2
+        text = json.dumps({'status': 'ERROR', 'error': 'read_failed', 'privacy_proven': False})
+    return exit_code if _emit_output(sys.stdout, text + '\n') else 2
 
 
 if __name__ == '__main__':
