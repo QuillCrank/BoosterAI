@@ -25,6 +25,23 @@ PYTHON_310_BYTES = 8629277
 PYTHON_310_SHA256 = "608619f8619075629c9c69f361352a0da6ed7e62f83a0e19c63e0ea32eb7629d"
 
 
+class CISelectionResult(unittest.TextTestResult):
+    """Track successful cases and subtests without counting skips."""
+
+    has_success = False
+
+    def addSuccess(self, test):
+        """Record an ordinary completed test and preserve its standard report."""
+        super().addSuccess(test)
+        self.has_success = True
+
+    def addSubTest(self, test, subtest, err):
+        """Credit a successful subtest even if another subtest is skipped."""
+        super().addSubTest(test, subtest, err)
+        if err is None:
+            self.has_success = True
+
+
 class RejectRedirect(urllib.request.HTTPRedirectHandler):
     """Prevent any redirected request while fetching the fixed CI runtime URL."""
 
@@ -180,8 +197,8 @@ def run_selected():
     whose combined test/cleanup command was refused, link-creation cases and
     the package-copy case that could copy those candidates. Test fixtures and
     child process temporary files stay inside a unique checkout-local operation.
-    Return zero only when the selected suite succeeds; do not call this full
-    discovery or infer acceptance of any excluded case.
+    Require a successful suite and at least one completed test outcome. Do not
+    call this full discovery or infer acceptance of any excluded case.
     """
     base = test_workspace()
     with tempfile.TemporaryDirectory(prefix="ci-suite-", dir=base) as operation:
@@ -201,17 +218,33 @@ def run_selected():
         for path in sorted(tests.glob("test_*.py")):
             if path.name in EXCLUDED_MODULES:
                 continue
-            module = importlib.import_module(path.stem)
+            try:
+                module = importlib.import_module(path.stem)
+            except Exception as error:
+                # Let unittest distinguish a module skip from a load failure.
+                def report_import_error(load_error=error):
+                    raise load_error
+
+                selected.addTest(unittest.FunctionTestCase(
+                    report_import_error, description="import " + path.stem))
+                continue
             for case in leaves(loader.loadTestsFromModule(module)):
                 name = case.id().lower()
                 if "symlink" in name or "junction" in name or name.endswith(EXCLUDED_CASE):
                     excluded_cases += 1
                 else:
                     selected.addTest(case)
+        selected_count = selected.countTestCases()
         print("Selected %d tests; excluded %d individual cases and %d candidate modules."
-              % (selected.countTestCases(), excluded_cases, len(EXCLUDED_MODULES)), flush=True)
-        result = unittest.TextTestRunner(verbosity=1).run(selected)
-        return 0 if result.wasSuccessful() else 1
+              % (selected_count, excluded_cases, len(EXCLUDED_MODULES)), flush=True)
+        if not selected_count:
+            raise ValueError("no tests selected")
+        result = unittest.TextTestRunner(verbosity=1, resultclass=CISelectionResult).run(selected)
+        if not result.wasSuccessful():
+            return 1
+        if not (result.has_success or result.expectedFailures):
+            raise ValueError("no selected tests completed")
+        return 0
 
 
 def main():

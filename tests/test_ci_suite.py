@@ -1,5 +1,6 @@
 """Exercise the optional CI runtime preparation without network or execution."""
 
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -44,6 +45,59 @@ class FixtureResponse(io.BytesIO):
     def geturl(self):
         """Return the fake final URL without making any request."""
         return self.url
+
+
+class CISelectionTests(unittest.TestCase):
+    """Distinguish an empty selection, skipped outcomes and completed peers."""
+
+    def test_selection_requires_a_completed_outcome_and_keeps_healthy_peers(self):
+        skipped_case = (
+            "import unittest\n"
+            "class Fixture(unittest.TestCase):\n"
+            "    def test_skipped(self): self.skipTest('case skipped')\n"
+        )
+        module_skip = "import unittest\nraise unittest.SkipTest('module skipped')\n"
+        healthy = (
+            "import unittest\n"
+            "class Fixture(unittest.TestCase):\n"
+            "    def test_healthy(self): print('healthy fixture ran')\n"
+        )
+        cases = (
+            ({}, 2, 'CI runner error: no tests selected\n'),
+            ({'test_ci_selection_case_skip': skipped_case}, 2,
+             'CI runner error: no selected tests completed\n'),
+            ({'test_ci_selection_module_skip': module_skip,
+              'test_ci_selection_peer': healthy}, 0, 'OK (skipped=1)\n'),
+        )
+        actual = '%d.%d' % ci.sys.version_info[:2]
+        for modules, expected_exit, diagnostic in cases:
+            with self.subTest(modules=tuple(modules)):
+                owned = workspace(self)
+                tests = owned / 'tests'
+                tests.mkdir()
+                for name, body in modules.items():
+                    (tests / (name + '.py')).write_text(body, encoding='utf-8')
+                    self.addCleanup(ci.sys.modules.pop, name, None)
+
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(ci, 'ROOT', owned),
+                    patch.object(ci, 'test_workspace', return_value=owned),
+                    patch.dict(ci.os.environ),
+                    patch.object(ci.tempfile, 'tempdir', ci.tempfile.tempdir),
+                    patch.object(ci.sys, 'path', list(ci.sys.path)),
+                    patch.object(ci.sys, 'argv', ['ci_suite', '--execute', '--python', actual]),
+                    patch.object(ci.subprocess, 'run') as self_check,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                ):
+                    self_check.return_value.returncode = 0
+                    self.assertEqual(ci.main(), expected_exit)
+
+                self_check.assert_called_once()
+                self.assertIn('Selected %d tests;' % len(modules), stdout.getvalue())
+                self.assertEqual(stderr.getvalue().splitlines(keepends=True)[-1], diagnostic)
+                self.assertEqual('healthy fixture ran' in stdout.getvalue(), expected_exit == 0)
 
 
 class CIRuntimePreparationTests(unittest.TestCase):
