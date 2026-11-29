@@ -96,6 +96,50 @@ def _digest(value):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _source_snapshot(root, relative):
+    """Read one plan and return the SHA-256 of the exact bytes parsed.
+
+    Accept explicit JSON or a marked JSON block in project Markdown. The task-card
+    bundle covers the selected graph and the raw digest covers the entire file.
+    Repeated keys, markers, unsafe paths and changing files fail.
+    """
+    path, exists = _CORE._path(root, relative)
+    opening_size = path.stat().st_size if exists else None
+    _require(opening_size is not None and opening_size <= _MAX_SOURCE, 'source missing or too large')
+    before = _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE)
+    _require(before is not None, 'source changed while reading')
+    with path.open('rb') as stream:
+        raw = stream.read(opening_size + 1)
+    _require(len(raw) == opening_size, 'source changed while reading')
+    raw_sha256 = hashlib.sha256(raw).hexdigest()
+    _require(raw_sha256 == before
+             and _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE) == raw_sha256,
+             'source changed while reading')
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ValueError('source file is not valid UTF-8') from None
+    text = text.replace('\r\n', '\n')
+    if path.suffix.lower() == '.md':
+        _require(text.count(_BEGIN) == 1 and text.count(_END) == 1,
+                 'Markdown must contain exactly one harness source block')
+        start = text.index(_BEGIN) + len(_BEGIN)
+        end = text.index(_END)
+        _require(start < end, 'source markers are reversed')
+        text = text[start:end].strip()
+        _require(text.startswith('```json\n') and text.endswith('\n```'),
+                 'harness source must be one JSON fence')
+        text = text[len('```json\n'):-len('\n```')]
+    else:
+        _require(path.suffix.lower() == '.json', 'source must be JSON or Markdown')
+    source = json.loads(text, object_pairs_hook=_CARDS._unique_object,
+                        parse_int=_CARDS._parse_json_integer,
+                        parse_constant=lambda _x: (_ for _ in ()).throw(ValueError('non-finite JSON')))
+    bundle = _CARDS.generate_cards(source)
+    _CARDS.validate_cards(source, bundle)
+    return bundle, {item['id']: item for item in bundle['cards']}, raw_sha256
+
+
 def _source(root, relative):
     """Read one explicit JSON source or one marked JSON block in project Markdown.
 
@@ -162,35 +206,53 @@ def _fresh(root, tasks, cards, identifier, visited=None, *, context=None):
 
     A shared refresh context checks each reachable card once and reads the tool
     snapshot once. It is never persisted or reused by a later operation: changed
-    files, rules and task states are observed again. Cycles fail closed. This is
-    evidence freshness, not proof of test quality or an atomic filesystem view.
+    files, rules and task states are observed again. An explicit stack keeps the
+    supported dependency depth independent of Python's call stack. Cycles fail
+    closed. This is evidence freshness, not proof of test quality or an atomic
+    filesystem view.
     """
     context = {'results': {}} if context is None else context
-    visited = set() if visited is None else visited
-    if identifier in visited:
-        return False
     results = context['results']
-    if identifier in results:
-        return results[identifier]
-    visited.add(identifier)
-    try:
-        item = tasks.get(identifier)
-        card = cards.get(identifier)
-        fresh = (isinstance(item, dict) and item.get('status') == 'VERIFIED'
-                 and card is not None and item.get('card_sha256') == _digest(card))
-        if fresh:
-            fresh = _snapshot(root, card, item['test']) == item.get('verified_files')
-        if fresh:
-            if 'tools' not in context:
-                context['tools'] = _tool_snapshot()
-            fresh = context['tools'] == item.get('verified_tools')
-        if fresh:
-            fresh = all(_fresh(root, tasks, cards, dependency, visited, context=context)
-                        for dependency in card['depends_on'])
-        results[identifier] = fresh
-        return fresh
-    finally:
-        visited.remove(identifier)
+    ancestors = set() if visited is None else set(visited)
+    pending = []
+    exhausted = object()
+    name = identifier
+    while True:
+        if name in ancestors:
+            fresh = False
+        elif name in results:
+            fresh = results[name]
+        else:
+            item = tasks.get(name)
+            card = cards.get(name)
+            fresh = (isinstance(item, dict) and item.get('status') == 'VERIFIED'
+                     and card is not None and item.get('card_sha256') == _digest(card))
+            if fresh:
+                fresh = _snapshot(root, card, item['test']) == item.get('verified_files')
+            if fresh:
+                if 'tools' not in context:
+                    context['tools'] = _tool_snapshot()
+                fresh = context['tools'] == item.get('verified_tools')
+            if fresh:
+                ancestors.add(name)
+                pending.append((name, iter(card['depends_on'])))
+            else:
+                results[name] = False
+
+        while pending:
+            parent, dependencies = pending[-1]
+            if fresh:
+                dependency = next(dependencies, exhausted)
+                if dependency is not exhausted:
+                    name = dependency
+                    break
+            # A failed dependency completes its ancestors without reading their
+            # remaining siblings, just as the former all() short circuit did.
+            pending.pop()
+            ancestors.remove(parent)
+            results[parent] = fresh
+        else:
+            return fresh
 
 
 def _refresh(root, data, cards):
@@ -224,6 +286,39 @@ def _item(data, identifier, run_id):
     _require(isinstance(item, dict) and item.get('run_id') == run_id,
              'task or run identifier does not match')
     return item
+
+
+def _project_stopped(data):
+    """Keep a project-wide STOP barrier when any task retains evidence of it."""
+    return data['stopped'] or any(
+        item.get('status') in ('STOP_REQUESTED', 'STOPPED')
+        or item.get('stop_requested_at') is not None
+        for item in data['tasks'].values())
+
+
+def _unattempted_record(item):
+    """Recognize an integer-zero attempt without any persisted verifier evidence."""
+    attempts = item.get('attempts')
+    rework_attempts = item.get('rework_attempts', 0)
+    attempt_fields = ('verification', 'late_report', 'scratch', 'attempt_files', 'attempt_tools',
+                      'failed_files', 'failed_tools', 'verified_files', 'verified_tools',
+                      'verified_revision', 'cleanup', 'ended_at')
+    return (type(attempts) is int and attempts == 0
+            and all(item.get(field) is None for field in attempt_fields)
+            and item.get('attempt_history', []) == []
+            and type(rework_attempts) is int and rework_attempts == 0
+            and item.get('retry_requires_change', False) is False)
+
+
+def _failed_snapshots(item):
+    """Return usable nonempty saved file and tool maps, or None if incomplete."""
+    snapshots = item.get('failed_files'), item.get('failed_tools')
+    if all(isinstance(snapshot, dict) and snapshot
+           and all(value is None or isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
+                   for value in snapshot.values())
+           for snapshot in snapshots):
+        return snapshots
+    return None
 
 
 def preflight(root, source, requested_python=None):
