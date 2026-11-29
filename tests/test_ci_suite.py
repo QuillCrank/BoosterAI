@@ -168,5 +168,51 @@ class CIRuntimePreparationTests(unittest.TestCase):
         opener.assert_not_called()
 
 
+class CISelectionWorkspaceTests(unittest.TestCase):
+    """Exercise the CI workspace context without selecting or running product tests."""
+
+    def test_selection_workspace_restores_caller_settings(self):
+        """Restore present and absent settings after normal and exceptional exit."""
+        root = workspace(self)
+        names = ('TEMP', 'TMP', 'TMPDIR')
+        for absent in (*names, None):
+            for fail in (False, True):
+                with self.subTest(absent=absent, fail=fail):
+                    previous = {name: str(root / ('caller-' + name.lower())) for name in names
+                                if name != absent}
+                    caller_path = list(ci.sys.path)
+                    original_entries = tuple(caller_path)
+                    cached_tempdir = None if absent is None else str(root / 'caller-cache')
+                    with (patch.dict(ci.os.environ, previous),
+                          patch.object(ci.tempfile, 'tempdir', cached_tempdir),
+                          patch.object(ci.sys, 'path', caller_path)):
+                        if absent is not None:
+                            ci.os.environ.pop(absent, None)
+                        try:
+                            with ci._selection_workspace(root):
+                                operation = Path(ci.tempfile.tempdir)
+                                self.assertEqual(operation.parent, root)
+                                self.assertTrue(operation.is_dir())
+                                self.assertEqual([ci.os.environ[name] for name in names],
+                                                 [str(operation)] * len(names))
+                                self.assertIsNot(ci.sys.path, caller_path)
+                                self.assertEqual(tuple(ci.sys.path), original_entries)
+                                ci.sys.path.insert(0, str(operation))
+                                ci.os.environ.pop(names[0])
+                                if fail:
+                                    raise RuntimeError('fixture exception')
+                        except RuntimeError as error:
+                            self.assertTrue(fail)
+                            self.assertEqual(str(error), 'fixture exception')
+                        else:
+                            self.assertFalse(fail)
+                        self.assertIs(ci.sys.path, caller_path)
+                        self.assertEqual(tuple(ci.sys.path), original_entries)
+                        self.assertEqual(ci.tempfile.tempdir, cached_tempdir)
+                        self.assertEqual({name: ci.os.environ[name] for name in names
+                                          if name in ci.os.environ}, previous)
+                    self.assertEqual(tuple(root.iterdir()), ())
+
+
 if __name__ == '__main__':
     unittest.main()

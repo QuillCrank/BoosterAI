@@ -1,6 +1,7 @@
 """Run the portable, explicitly bounded unittest selection in an owned workspace."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib
 import os
@@ -173,6 +174,29 @@ def leaves(suite):
             yield case
 
 
+@contextmanager
+def _selection_workspace(base):
+    """Scope selection scratch and import settings to one local operation."""
+    previous_environment = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
+    previous_tempdir = tempfile.tempdir
+    previous_path = sys.path
+    with tempfile.TemporaryDirectory(prefix="ci-suite-", dir=base) as operation:
+        try:
+            for name in previous_environment:
+                os.environ[name] = operation
+            tempfile.tempdir = operation
+            sys.path = list(previous_path)
+            yield
+        finally:
+            sys.path = previous_path
+            tempfile.tempdir = previous_tempdir
+            for name, value in previous_environment.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+
 def run_selected():
     """Run permitted discovered tests while preserving excluded and unknown work.
 
@@ -183,11 +207,7 @@ def run_selected():
     Return zero only when the selected suite succeeds; do not call this full
     discovery or infer acceptance of any excluded case.
     """
-    base = test_workspace()
-    with tempfile.TemporaryDirectory(prefix="ci-suite-", dir=base) as operation:
-        for name in ("TEMP", "TMP", "TMPDIR"):
-            os.environ[name] = operation
-        tempfile.tempdir = operation
+    with _selection_workspace(test_workspace()):
         check = subprocess.run([sys.executable, "-I", "-S", "-B",
                                 str(ROOT / "scripts/booster.py"), "self-check",
                                 "--root", str(ROOT)], cwd=ROOT, check=False)
