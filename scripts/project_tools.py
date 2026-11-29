@@ -192,23 +192,56 @@ def utc_now(value=None):
     return value.astimezone(dt.timezone.utc)
 
 
+def _read_log_rows(content):
+    """Decode daily JSONL with unique object members and standard constants."""
+    def unique_fields(pairs):
+        """Reject repeated member names at every decoded object depth."""
+        fields = {}
+        for name, value in pairs:
+            require(name not in fields, 'invalid daily log JSON; preserved')
+            fields[name] = value
+        return fields
+
+    def reject_constant(_literal):
+        """Refuse the decoder extensions for NaN and infinity."""
+        raise ValueError('invalid daily log JSON; preserved')
+
+    return [json.loads(line, object_pairs_hook=unique_fields,
+                       parse_constant=reject_constant)
+            for line in content.decode('utf-8').splitlines() if line]
+
+
+def _parse_retention_timestamp(value):
+    """Read ISO timestamps, including UTC Z on Python 3.10."""
+    try:
+        return dt.datetime.fromisoformat(value)
+    except ValueError:
+        if isinstance(value, str) and value.endswith('Z'):
+            normalized = dt.datetime.fromisoformat(value[:-1] + '+00:00')
+            if normalized.tzinfo is not None:
+                return normalized
+        raise
+
+
 def log_identity(root, relative, cutoff):
     require(re.fullmatch(r'logs/\d{4}-\d{2}-\d{2}\.jsonl',relative) is not None,'not an exact daily log path')
     require(dt.date.fromisoformat(Path(relative).stem)<=cutoff.date(),'active/recent log cannot be deleted')
     path=safe(root,relative)
     require(path.is_file(),'not a regular log')
     info=path.stat();content=path.read_bytes()
-    rows=[json.loads(line) for line in content.decode('utf-8').splitlines() if line]
+    rows = _read_log_rows(content)
     require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'unrecognized log ownership')
     try:
-        observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
-    except (ValueError, TypeError):
+        observed = [_parse_retention_timestamp(row.get('at', '')) for row in rows]
+        eligible = all(value.tzinfo is not None and value.astimezone(dt.timezone.utc) < cutoff
+                       for value in observed)
+    except (ValueError, TypeError, OverflowError):
         raise ValueError('invalid log record timestamp') from None
-    require(all(value.tzinfo is not None and value.astimezone(dt.timezone.utc)<cutoff for value in observed),'log contains a record not older than seven days')
+    require(eligible, 'log contains a record not older than seven days')
     return {'path':relative,'sha256':hashlib.sha256(content).hexdigest(),'size':info.st_size,'mtime_ns':info.st_mtime_ns,'device':info.st_dev,'inode':info.st_ino}
 
 
-def deletion_plan(root, timestamp):
+def deletion_plan(root, timestamp, *, redact_io_errors=False, redact_decode_errors=False):
     cutoff=timestamp-dt.timedelta(days=7)
     files,skipped=[],[]
     logs=safe(root,'logs')
@@ -218,7 +251,20 @@ def deletion_plan(root, timestamp):
             try:
                 day=dt.date.fromisoformat(candidate.stem)
                 if day<=cutoff.date():files.append(log_identity(root,'logs/'+candidate.name,cutoff))
-            except (ValueError,OSError,TypeError) as error:skipped.append({'file':candidate.name,'reason':str(error)})
+            except OSError as error:
+                reason = 'log record unreadable' if redact_io_errors else str(error)
+                skipped.append({'file':candidate.name,'reason':reason})
+            except json.JSONDecodeError as error:
+                reason = 'invalid log record JSON' if redact_decode_errors else str(error)
+                skipped.append({'file': candidate.name, 'reason': reason})
+            except UnicodeDecodeError as error:
+                reason = 'invalid log record UTF-8' if redact_decode_errors else str(error)
+                skipped.append({'file':candidate.name,'reason':reason})
+            except RecursionError:
+                if not redact_decode_errors:
+                    raise
+                skipped.append({'file': candidate.name, 'reason': 'log record JSON nesting is too deep'})
+            except (ValueError,TypeError) as error:skipped.append({'file':candidate.name,'reason':str(error)})
     plan={'action':'delete-owned-expired-logs','workspace':str(root),'created_at':timestamp.isoformat(),'cutoff_exclusive':cutoff.isoformat(),'files':files}
     return plan,skipped
 
@@ -230,7 +276,7 @@ def plan_fingerprint(plan):
 def plan_logs(project, now=None):
     root=workspace(project)
     with locked(root):
-        plan,skipped=deletion_plan(root,utc_now(now))
+        plan,skipped=deletion_plan(root,utc_now(now),redact_io_errors=True,redact_decode_errors=True)
     return {'plan':plan,'fingerprint':plan_fingerprint(plan),'skipped':skipped,'deleted':[],'approval_required':bool(plan['files']),'status':'NOT_DELETED_APPROVAL_REQUIRED' if plan['files'] else 'NO_EXPIRED_OWNED_LOGS'}
 
 
@@ -294,12 +340,23 @@ def log_event(project, summary, status='work', evidence=None, now=None):
         today=safe(root,'logs/'+timestamp.date().isoformat()+'.jsonl')
         separator=b''
         if today.exists():
-            previous=today.read_bytes()
-            rows=[json.loads(line) for line in previous.decode('utf-8').splitlines() if line]
+            require(today.is_file(),'existing daily file is not owned log')
+            try:
+                previous=today.read_bytes()
+            except OSError:
+                raise ValueError('existing daily log unreadable') from None
+            try:
+                rows = _read_log_rows(previous)
+            except (ValueError, RecursionError):
+                raise ValueError('existing daily file is not owned log') from None
             require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'existing daily file is not owned log')
             if not previous.endswith(b'\n'):separator=b'\n'
+        # A failed retention scan must leave the daily status unchanged.
+        try:
+            plan,skipped=deletion_plan(root,timestamp,redact_io_errors=True,redact_decode_errors=True)
+        except OSError:
+            raise ValueError('log retention plan unavailable') from None
         with today.open('ab') as stream:stream.write(separator+(json.dumps(entry,ensure_ascii=True)+'\n').encode('utf-8'))
-        plan,skipped=deletion_plan(root,timestamp)
     return {'log':today.relative_to(root).as_posix(),'retention_target_days':7,'plan':plan,'fingerprint':plan_fingerprint(plan),'skipped':skipped,'deleted':[],'quarantined':False,'retention_status':'NOT_DELETED_APPROVAL_REQUIRED' if plan['files'] else 'WITHIN_RETENTION','summary_recorded':False,'evidence_reference_recorded':False,'evidence_hash_recorded':False,'evidence_presence_checked':evidence_present,'evidence_authenticated':False}
 
 def helper_suffixes(root):
@@ -374,8 +431,10 @@ def register_helper(project, name, version, source, evidence, target, source_sco
 def helper_check(project, name, version):
     require(re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) is not None and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) is not None, 'invalid helper identity')
     root = workspace(project, create=False)
-    metadata = json.loads(safe(root, 'helpers/' + name + '/' + version + '/metadata.json').read_text(encoding='utf-8'))
+    version_dir = Path('helpers', name, version)
+    metadata = json.loads(safe(root, (version_dir / 'metadata.json').as_posix()).read_text(encoding='utf-8'))
     require(isinstance(metadata, dict) and metadata.get('format') == 'boosterai-helper-v1' and metadata.get('name') == name and metadata.get('version') == version, 'invalid helper metadata')
+    require(version_dir in Path(metadata['code']).parents, 'invalid helper metadata')
     code, proof = safe(root, metadata['code']), safe(root, metadata['evidence'])
     require(code.is_file() and sha(code) == metadata['code_sha256'], 'helper code changed')
     require(proof.is_file() and sha(proof) == metadata['evidence_sha256'], 'helper evidence missing or changed')
@@ -732,7 +791,17 @@ def archive_example(repository, source, review):
     base=repository_root(repository)
     code_path,review_path=safe(base,source),safe(base,review)
     require(code_path.is_file() and review_path.is_file(),'candidate and review must exist')
-    data=json.loads(review_path.read_text(encoding='utf-8'))
+    def unique_review_object(pairs):
+        """Build a review object only when its decoded keys are unique."""
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate archive review field')
+            result[key] = value
+        return result
+
+    data = json.loads(
+        review_path.read_text(encoding='utf-8'), object_pairs_hook=unique_review_object,
+    )
     require(isinstance(data,dict),'review must be object')
     gates=('rights_confirmed','privacy_reviewed','generalized','security_reviewed','real_test_verified')
     reasons=[key for key in gates if data.get(key) is not True]
@@ -919,26 +988,36 @@ def project_index_identity(info):
 def project_index_read_file(base, relative, include_bytes=False):
     """Hash one stable single-link file and optionally return its bounded bytes.
 
-    Check the path and the opened handle before and after reading. A change,
-    hard link, reparse point, nonregular file or oversized index fails closed.
+    Check the path and the opened handle before and after reading. Read at most
+    the opening size and one extra byte to detect growth. A change, hard link,
+    reparse point, nonregular file or oversized index fails closed.
     This is cooperative change detection, not a defense against all OS races.
     """
     path=safe(base,relative);initial=path.lstat()
     require(stat.S_ISREG(initial.st_mode) and not (getattr(initial,'st_file_attributes',0)&0x400)
             and initial.st_nlink==1,'project index source must be an unlinked regular file')
-    if include_bytes:require(initial.st_size<=8*1024*1024,'project index exceeds size limit')
+    index_limit = 8 * 1024 * 1024
+    if include_bytes:
+        require(initial.st_size <= index_limit, 'project index exceeds size limit')
     digest=hashlib.sha256();chunks=[];length=0
-    with path.open('rb') as stream:
+    # Use an unbuffered handle so the opening size also bounds physical reads.
+    with path.open('rb', buffering=0) as stream:
         opened=os.fstat(stream.fileno())
         require(stat.S_ISREG(opened.st_mode) and opened.st_nlink==1
                 and project_index_identity(opened)==project_index_identity(initial),'project index source changed')
-        while True:
-            chunk=stream.read(1024*1024)
-            if not chunk:break
+        while length < opened.st_size:
+            chunk = stream.read(min(1024 * 1024, opened.st_size - length))
+            if not chunk:
+                break
             length+=len(chunk);digest.update(chunk)
             if include_bytes:
-                require(length<=8*1024*1024,'project index exceeds size limit');chunks.append(chunk)
-        require(project_index_identity(os.fstat(stream.fileno()))==project_index_identity(initial),
+                chunks.append(chunk)
+        extra = stream.read(1) if length == opened.st_size else b''
+        final = os.fstat(stream.fileno())
+        if include_bytes:
+            require(max(length + len(extra), final.st_size) <= index_limit,
+                    'project index exceeds size limit')
+        require(not extra and project_index_identity(final) == project_index_identity(initial),
                 'project index source changed')
     current=path.lstat()
     require(stat.S_ISREG(current.st_mode) and not (getattr(current,'st_file_attributes',0)&0x400)

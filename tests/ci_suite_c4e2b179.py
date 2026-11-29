@@ -1,6 +1,7 @@
 """Run the portable, explicitly bounded unittest selection in an owned workspace."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import importlib
 import os
@@ -161,6 +162,23 @@ def prepare_official_python_310(operation):
     return runtime / "python.exe"
 
 
+class CISelectionResult(unittest.TextTestResult):
+    """Track successful cases and subtests without counting skips."""
+
+    has_success = False
+
+    def addSuccess(self, test):
+        """Record an ordinary completed test and preserve its standard report."""
+        super().addSuccess(test)
+        self.has_success = True
+
+    def addSubTest(self, test, subtest, err):
+        """Credit a successful subtest even if another subtest is skipped."""
+        super().addSubTest(test, subtest, err)
+        if err is None:
+            self.has_success = True
+
+
 def leaves(suite):
     """Yield individual unittest cases from a loader-produced nested suite.
 
@@ -173,6 +191,29 @@ def leaves(suite):
             yield case
 
 
+@contextmanager
+def _selection_workspace(base):
+    """Scope selection scratch and import settings to one local operation."""
+    previous_environment = {name: os.environ.get(name) for name in ("TEMP", "TMP", "TMPDIR")}
+    previous_tempdir = tempfile.tempdir
+    previous_path = sys.path
+    with tempfile.TemporaryDirectory(prefix="ci-suite-", dir=base) as operation:
+        try:
+            for name in previous_environment:
+                os.environ[name] = operation
+            tempfile.tempdir = operation
+            sys.path = list(previous_path)
+            yield
+        finally:
+            sys.path = previous_path
+            tempfile.tempdir = previous_tempdir
+            for name, value in previous_environment.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+
 def run_selected():
     """Run permitted discovered tests while preserving excluded and unknown work.
 
@@ -183,11 +224,7 @@ def run_selected():
     Return zero only when the selected suite succeeds; do not call this full
     discovery or infer acceptance of any excluded case.
     """
-    base = test_workspace()
-    with tempfile.TemporaryDirectory(prefix="ci-suite-", dir=base) as operation:
-        for name in ("TEMP", "TMP", "TMPDIR"):
-            os.environ[name] = operation
-        tempfile.tempdir = operation
+    with _selection_workspace(test_workspace()):
         check = subprocess.run([sys.executable, "-I", "-S", "-B",
                                 str(ROOT / "scripts/booster.py"), "self-check",
                                 "--root", str(ROOT)], cwd=ROOT, check=False)
@@ -201,17 +238,31 @@ def run_selected():
         for path in sorted(tests.glob("test_*.py")):
             if path.name in EXCLUDED_MODULES:
                 continue
-            module = importlib.import_module(path.stem)
+            try:
+                module = importlib.import_module(path.stem)
+            except Exception as error:
+                # Let unittest distinguish a module skip from a load failure.
+                def report_import_error(load_error=error):
+                    raise load_error
+
+                selected.addTest(unittest.FunctionTestCase(
+                    report_import_error, description="import " + path.stem))
+                continue
             for case in leaves(loader.loadTestsFromModule(module)):
                 name = case.id().lower()
                 if "symlink" in name or "junction" in name or name.endswith(EXCLUDED_CASE):
                     excluded_cases += 1
                 else:
                     selected.addTest(case)
+        selected_count = selected.countTestCases()
         print("Selected %d tests; excluded %d individual cases and %d candidate modules."
-              % (selected.countTestCases(), excluded_cases, len(EXCLUDED_MODULES)), flush=True)
-        result = unittest.TextTestRunner(verbosity=1).run(selected)
-        return 0 if result.wasSuccessful() else 1
+              % (selected_count, excluded_cases, len(EXCLUDED_MODULES)), flush=True)
+        result = unittest.TextTestRunner(verbosity=1, resultclass=CISelectionResult).run(selected)
+        if not result.wasSuccessful():
+            return 1
+        if selected_count and not (result.has_success or result.expectedFailures):
+            raise ValueError("no selected tests completed")
+        return 0
 
 
 def main():

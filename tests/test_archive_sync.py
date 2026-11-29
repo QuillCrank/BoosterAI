@@ -116,6 +116,119 @@ class ArchiveSyncTests(unittest.TestCase):
         def offline(url,limit):raise OSError('offline fixture')
         result=s.sync(self.root,force=True,fetch=offline,now=self.now)
         self.assertEqual(result['status'],'SYNC_FAILED');self.assertEqual(active.read_bytes(),before)
+    @unittest.skipUnless(s.WINDOWS_SNAPSHOT_MARKERS, 'Windows file publication')
+    def test_windows_snapshot_resumes_owned_pending_directory(self):
+        work, _, active, previous = self.prepare_two_snapshots()
+        self.commit = 'c' * 40
+        target = work / 'snapshots' / self.commit
+        rename = s.os.rename
+
+        def stop_before_marker(source, destination):
+            if destination.name == 'snapshot.json':
+                raise OSError(5, 'controlled marker refusal')
+            return rename(source, destination)
+
+        with patch.object(s.os, 'rename', side_effect=stop_before_marker):
+            failed = s.sync(self.root, force=True, fetch=self.fetch, now=self.now)
+        self.assertEqual(failed['status'], 'SYNC_FAILED', failed)
+        self.assertEqual(failed['snapshot_publication_effect'], 'UNCHANGED')
+        self.assertTrue(failed['snapshot_publication_pending'])
+        self.assertEqual((s.read_pointer(work, 'active.json'), s.read_pointer(work, 'previous.json')),
+                         (active, previous))
+        index = target / 'index.json'
+        index_identity = index.stat().st_ino
+        receipt = target / '.snapshot-pending.json'
+        pending_identity = receipt.stat().st_ino
+        with self.assertRaises(FileNotFoundError):
+            s.verify_snapshot(work, self.commit)
+        with patch.object(s.os, 'rename', wraps=rename) as moves:
+            resumed = s.sync(self.root, force=True, fetch=self.fetch, now=self.now)
+        self.assertEqual(resumed['status'], 'UPDATED', resumed)
+        moves.assert_called_once_with(receipt, target / 'snapshot.json')
+        self.assertEqual(index.stat().st_ino, index_identity)
+        self.assertEqual((target / 'snapshot.json').stat().st_ino, pending_identity)
+        self.assertEqual(s.read_pointer(work, 'previous.json'), active)
+
+    @unittest.skipUnless(s.WINDOWS_SNAPSHOT_MARKERS, 'Windows file publication')
+    def test_windows_snapshot_preserves_unowned_incomplete_directory(self):
+        work, _, active, previous = self.prepare_two_snapshots()
+        self.commit = 'c' * 40
+        target = work / 'snapshots' / self.commit
+        target.mkdir()
+        path = target / 'index.json'
+        exact_index = self.fetch(s.RAW + self.commit + '/solutions/index.json', s.MAX_INDEX)
+        path.write_bytes(exact_index)
+        identity = path.stat().st_ino
+        with patch.object(s.os, 'rename', wraps=s.os.rename) as moves:
+            result = s.sync(self.root, force=True, fetch=self.fetch, now=self.now)
+        self.assertEqual(result['status'], 'SYNC_FAILED', result)
+        self.assertEqual(result['reason'], 'unowned incomplete snapshot preserved')
+        self.assertEqual(result['snapshot_publication_effect'], 'OTHER')
+        self.assertTrue(result['reconciliation_required'])
+        moves.assert_not_called()
+        self.assertEqual(list(target.iterdir()), [path])
+        self.assertEqual(path.stat().st_ino, identity)
+        self.assertEqual(path.read_bytes(), exact_index)
+        self.assertEqual((s.read_pointer(work, 'active.json'), s.read_pointer(work, 'previous.json')),
+                         (active, previous))
+
+
+    @unittest.skipUnless(s.WINDOWS_SNAPSHOT_MARKERS, 'Windows file publication')
+    def test_windows_snapshot_reports_missing_receipt_as_unknown(self):
+        rename = s.os.rename
+
+        def stop_before_receipt(source, destination):
+            if destination.name == '.snapshot-pending.json':
+                raise OSError(5, 'controlled receipt refusal')
+            return rename(source, destination)
+
+        with patch.object(s.os, 'rename', side_effect=stop_before_receipt):
+            first = s.sync(self.root, fetch=self.fetch, now=self.now)
+        self.assertEqual(first['status'], 'SYNC_FAILED', first)
+        self.assertEqual(first['snapshot_publication_effect'], 'UNKNOWN')
+        self.assertIsNone(first['snapshot_publication_pending'])
+        self.assertTrue(first['reconciliation_required'])
+
+        work = s.storage(self.root)
+        target = work / 'snapshots' / self.commit
+        retained = target.stat().st_ino
+        self.assertEqual(list(target.iterdir()), [])
+        later = s.sync(self.root, fetch=self.fetch, now=self.now)
+        self.assertEqual(later['reason'], 'unowned incomplete snapshot preserved', later)
+        self.assertEqual(list(target.iterdir()), [])
+        self.assertEqual(target.stat().st_ino, retained)
+        self.assertIsNone(s.read_pointer(work, 'active.json'))
+        self.assertIsNone(s.read_pointer(work, 'previous.json'))
+
+    @unittest.skipUnless(s.WINDOWS_SNAPSHOT_MARKERS, 'Windows file publication')
+    def test_windows_snapshot_refuses_conflicting_pending_payload(self):
+        work = s.storage(self.root)
+        target = work / 'snapshots' / self.commit
+        rename = s.os.rename
+
+        def stop_before_marker(source, destination):
+            if destination.name == 'snapshot.json':
+                raise OSError('controlled marker refusal')
+            return rename(source, destination)
+
+        with patch.object(s.os, 'rename', side_effect=stop_before_marker):
+            failed = s.sync(self.root, fetch=self.fetch, now=self.now)
+        self.assertEqual(failed.get('snapshot_publication_effect'), 'UNCHANGED', failed)
+        index = target / 'index.json'
+        receipt = target / '.snapshot-pending.json'
+        index.write_bytes(b' ' * index.stat().st_size)
+        before = {path: (path.stat().st_ino, path.read_bytes()) for path in (index, receipt)}
+        with patch.object(s.os, 'rename', side_effect=AssertionError('conflict must not rename')):
+            refused = s.sync(self.root, fetch=self.fetch, now=self.now)
+        self.assertEqual(refused['status'], 'SYNC_FAILED', refused)
+        self.assertEqual(refused['reason'], 'incomplete snapshot file differs from remote')
+        self.assertTrue(refused['snapshot_publication_pending'])
+        self.assertTrue(refused['reconciliation_required'])
+        self.assertEqual({p: (p.stat().st_ino, p.read_bytes()) for p in before}, before)
+        self.assertFalse((target / 'snapshot.json').exists())
+        self.assertIsNone(s.read_pointer(work, 'active.json'))
+        self.assertIsNone(s.read_pointer(work, 'previous.json'))
+
     def test_traversal_hash_and_size_rejected(self):
         original=self.entry['code'];self.entry['code']='solutions/../../escape.py'
         self.assertEqual(s.sync(self.root,fetch=self.fetch,now=self.now)['status'],'SYNC_FAILED')
@@ -295,13 +408,15 @@ class ArchiveSyncTests(unittest.TestCase):
         self.assertEqual(json.loads((work/'previous.json').read_bytes())['commit'],'b'*40)
     def test_failed_staging_removes_only_owned_scratch_and_preserves_active(self):
         scratch=self.root/'owned-temp';scratch.mkdir()
-        s.sync(self.root,fetch=self.fetch,now=self.now,scratch='owned-temp')
+        seeded=s.sync(self.root,fetch=self.fetch,now=self.now,scratch='owned-temp')
+        self.assertEqual(seeded['status'], 'UPDATED', seeded)
         active=s.storage(self.root)/'active.json';before=active.read_bytes();self.commit='d'*40
         original=s.os.replace
         def fail_stage(source,destination):
             if Path(source).name=='stage':raise OSError('stage move fixture failed')
             return original(source,destination)
-        with patch.object(s.os,'replace',side_effect=fail_stage):
+        with patch.object(s, 'WINDOWS_SNAPSHOT_MARKERS', False), \
+                patch.object(s.os,'replace',side_effect=fail_stage):
             result=s.sync(self.root,force=True,fetch=self.fetch,now=self.now,scratch='owned-temp')
         self.assertEqual(result['status'],'SYNC_FAILED');self.assertEqual(active.read_bytes(),before)
         self.assertEqual(list(scratch.iterdir()),[])
@@ -389,6 +504,7 @@ class ArchiveSyncTests(unittest.TestCase):
         self.assertIn(str(remaining[0]),str(caught.exception));self.assertTrue(remaining[0].is_dir())
         with self.assertRaisesRegex(ValueError,'unreconciled'):
             s.sync(self.root,force=True,fetch=self.fetch,now=self.now,scratch='owned-temp')
+    @patch.object(s, 'WINDOWS_SNAPSHOT_MARKERS', False)
     def test_stage_directory_identity_failure_preserves_path_and_first_error(self):
         """Inject the identity error only after the staging directory is created."""
         scratch=self.root/'owned-temp';scratch.mkdir();identity=s.created_directory_identity;fired=[False]

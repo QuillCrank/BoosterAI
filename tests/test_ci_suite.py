@@ -168,5 +168,126 @@ class CIRuntimePreparationTests(unittest.TestCase):
         opener.assert_not_called()
 
 
+class CISelectionWorkspaceTests(unittest.TestCase):
+    """Exercise the CI workspace context without selecting or running product tests."""
+
+    def test_selection_workspace_restores_caller_settings(self):
+        """Restore present and absent settings after normal and exceptional exit."""
+        root = workspace(self)
+        names = ('TEMP', 'TMP', 'TMPDIR')
+        for absent in (*names, None):
+            for fail in (False, True):
+                with self.subTest(absent=absent, fail=fail):
+                    previous = {name: str(root / ('caller-' + name.lower())) for name in names
+                                if name != absent}
+                    caller_path = list(ci.sys.path)
+                    original_entries = tuple(caller_path)
+                    cached_tempdir = None if absent is None else str(root / 'caller-cache')
+                    with (patch.dict(ci.os.environ, previous),
+                          patch.object(ci.tempfile, 'tempdir', cached_tempdir),
+                          patch.object(ci.sys, 'path', caller_path)):
+                        if absent is not None:
+                            ci.os.environ.pop(absent, None)
+                        try:
+                            with ci._selection_workspace(root):
+                                operation = Path(ci.tempfile.tempdir)
+                                self.assertEqual(operation.parent, root)
+                                self.assertTrue(operation.is_dir())
+                                self.assertEqual([ci.os.environ[name] for name in names],
+                                                 [str(operation)] * len(names))
+                                self.assertIsNot(ci.sys.path, caller_path)
+                                self.assertEqual(tuple(ci.sys.path), original_entries)
+                                ci.sys.path.insert(0, str(operation))
+                                ci.os.environ.pop(names[0])
+                                if fail:
+                                    raise RuntimeError('fixture exception')
+                        except RuntimeError as error:
+                            self.assertTrue(fail)
+                            self.assertEqual(str(error), 'fixture exception')
+                        else:
+                            self.assertFalse(fail)
+                        self.assertIs(ci.sys.path, caller_path)
+                        self.assertEqual(tuple(ci.sys.path), original_entries)
+                        self.assertEqual(ci.tempfile.tempdir, cached_tempdir)
+                        self.assertEqual({name: ci.os.environ[name] for name in names
+                                          if name in ci.os.environ}, previous)
+                    self.assertEqual(tuple(root.iterdir()), ())
+
+
+class CISelectionLoadTests(unittest.TestCase):
+    """Exercise module loads using only explicitly owned inert test files."""
+
+    def test_module_load_results_keep_running_eligible_peers(self):
+        """Keep errors and skips distinct, including a selection that only skips."""
+        scenarios = (
+            ('errors_and_skip',
+             {'a_import': "raise ImportError('fixture unavailable')",
+              'b_runtime': "raise RuntimeError('fixture failed')",
+              'c_syntax': 'def incomplete(',
+              'd_skip': "import unittest; raise unittest.SkipTest('fixture optional')"},
+             True, 1, 'FAILED (errors=3, skipped=1)', 5),
+            ('skip_and_success',
+             {'a_skip': "import unittest; raise unittest.SkipTest('fixture optional')"},
+             True, 0, 'OK (skipped=1)', 2),
+            ('all_skipped',
+             {'a_skip': "import unittest; raise unittest.SkipTest('fixture optional')"},
+             False, None, 'OK (skipped=1)', 1),
+            ('setup_skipped',
+             {'a_setup': "import unittest\n"
+                         "def setUpModule():\n"
+                         "    raise unittest.SkipTest('fixture setup skipped')\n"
+                         "class Fixture(unittest.TestCase):\n"
+                         "    def test_unreachable(self):\n"
+                         "        self.fail('skipped fixture ran')"},
+             False, None, 'skipped=1', 1),
+            ('empty', {}, False, 0, 'Ran 0 tests', 0),
+        )
+        for label, modules, healthy, expected, summary, count in scenarios:
+            with self.subTest(label=label):
+                root = workspace(self)
+                tests = root / 'tests'
+                tests.mkdir()
+                prefix = 'test_ci_load_fixture_' + label + '_'
+                for name, body in modules.items():
+                    (tests / (prefix + name + '.py')).write_text(body + '\n', encoding='utf-8')
+                if healthy:
+                    self.addCleanup(ci.sys.modules.pop, prefix + 'z_healthy', None)
+                    (tests / (prefix + 'z_healthy.py')).write_text(
+                        "import unittest\n"
+                        "class Healthy(unittest.TestCase):\n"
+                        "    def test_peer(self):\n"
+                        "        print('healthy peer ran')\n", encoding='utf-8')
+                stdout, stderr = io.StringIO(), io.StringIO()
+                original_path = ci.sys.path
+                original_entries = tuple(original_path)
+                original_tempdir = ci.tempfile.tempdir
+                names = ('TEMP', 'TMP', 'TMPDIR')
+                original_env = tuple(ci.os.environ.get(key) for key in names)
+                with (patch.object(ci, 'ROOT', root),
+                      patch.object(ci, 'test_workspace', return_value=root),
+                      patch.object(ci.subprocess, 'run') as bootstrap,
+                      patch.object(ci.sys, 'stdout', stdout),
+                      patch.object(ci.sys, 'stderr', stderr)):
+                    bootstrap.return_value.returncode = 0
+                    if expected is None:
+                        with self.assertRaisesRegex(ValueError, '^no selected tests completed$'):
+                            ci.run_selected()
+                    else:
+                        self.assertEqual(ci.run_selected(), expected)
+                    bootstrap.assert_called_once()
+                self.assertEqual(('healthy peer ran' in stdout.getvalue()), healthy)
+                self.assertIn(f'Selected {count} tests;', stdout.getvalue())
+                self.assertIn(summary, stderr.getvalue())
+                if label == 'errors_and_skip':
+                    for error in ('ImportError: fixture unavailable',
+                                  'RuntimeError: fixture failed', 'SyntaxError:'):
+                        self.assertIn(error, stderr.getvalue())
+                self.assertIs(ci.sys.path, original_path)
+                self.assertEqual(tuple(ci.sys.path), original_entries)
+                self.assertEqual(ci.tempfile.tempdir, original_tempdir)
+                self.assertEqual(tuple(ci.os.environ.get(key) for key in names), original_env)
+                self.assertEqual(tuple(root.iterdir()), (tests,))
+
+
 if __name__ == '__main__':
     unittest.main()

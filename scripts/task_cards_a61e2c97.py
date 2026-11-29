@@ -92,6 +92,14 @@ def _unique_object(pairs):
     return result
 
 
+def _parse_json_integer(literal):
+    """Decode a JSON integer using the interpreter's current digit limit."""
+    try:
+        return int(literal)
+    except ValueError:
+        raise ValueError("JSON integer exceeds the supported digit limit") from None
+
+
 def _texts(value, name, *, allow_empty=True, paths=False):
     """Validate an ordered text list, optionally using the existing path rules.
 
@@ -353,22 +361,58 @@ def _validation_request_fits(source, bundle):
     return True
 
 
-def main(argv=None):
+def _report_stdout_failure(output):
+    """Close failed standalone stdout and report the fixed diagnostic."""
+    # Prevent a second flush of the failed stream during shutdown.
+    try:
+        output.close()
+    except OSError:
+        pass
+    print("task card output unavailable", file=sys.stderr)
+
+
+class _StandaloneArgumentParser(argparse.ArgumentParser):
+    """Report a failed help write through the standalone CLI."""
+
+    def print_help(self, file=None):
+        """Check delivery only when writing to the standalone stdout."""
+        output = sys.stdout
+        if file is not None or output is None:
+            return super().print_help(file)
+        try:
+            print(self.format_help(), file=output, end="", flush=True)
+        except OSError:
+            _report_stdout_failure(output)
+            self.exit(1)
+
+
+def main(argv=None, *, _owns_stdout=False):
     """Handle a bounded JSON request through the real, non-executing CLI.
 
     ``generate`` reads a UTF-8 source object from stdin; ``validate`` reads an object
     with exactly ``source`` and ``bundle``. Emit JSON to stdout and return 0 on
-    success or 2 for malformed input or invalid plans. Payloads are never logged,
+    success or 2 for malformed input or invalid plans. A standalone invocation
+    returns 1 when its result cannot be written. Payloads are never logged,
     written to files, sent to a network, or interpreted as shell commands.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser_class = _StandaloneArgumentParser if _owns_stdout else argparse.ArgumentParser
+    parser = parser_class(description=__doc__, exit_on_error=False)
     parser.add_argument("mode", choices=("generate", "validate"))
-    args = parser.parse_args(argv)
+    try:
+        args, unknown = parser.parse_known_args(argv)
+    except argparse.ArgumentError as error:
+        message = ("invalid Task Cards mode. Use --help for usage."
+                   if error.argument_name == "mode" else str(error))
+        parser.error(message)
+    if unknown:
+        parser.error("unexpected arguments. Use --help for usage.")
     try:
         # Keep the character limit and avoid the platform's default pipe codec.
         stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="strict")
         try:
             raw = stream.read(_MAX_STDIN + 1)
+        except OSError:
+            raise ValueError("unable to read stdin") from None
         finally:
             stream.detach()
         _require(len(raw) <= _MAX_STDIN, "input too large")
@@ -380,12 +424,22 @@ def main(argv=None):
         else:
             _fields(request, {"source", "bundle"}, "validation request")
             result = validate_cards(request["source"], request["bundle"])
-        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-        return 0
+        response = json.dumps(result, ensure_ascii=True, sort_keys=True)
+        status = 0
     except (ValueError, TypeError, UnicodeError, RecursionError) as error:
-        print(json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True))
-        return 2
+        response = json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True)
+        status = 2
+
+    output = sys.stdout
+    try:
+        print(response, file=output, flush=_owns_stdout)
+    except OSError:
+        if not _owns_stdout:
+            raise
+        _report_stdout_failure(output)
+        return 1
+    return status
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(_owns_stdout=True))

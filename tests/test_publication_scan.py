@@ -39,6 +39,127 @@ class PublicationScanTests(unittest.TestCase):
                               input=json.dumps(manifest), text=True, capture_output=True,
                               cwd=ROOT)
 
+    def test_fragmented_manifest_is_complete_only_at_eof(self):
+        """Validate all input chunks before inspecting any listed file."""
+        body = json.dumps(self.manifest).encode()
+        cases = (
+            ((body[:7], body[7:], b''), 0, 'NO_MATCH_REVIEW_REQUIRED'),
+            ((body, b'additional text', b''), 2, 'ERROR'),
+        )
+        for chunks, status, result in cases:
+            with (
+                self.subTest(status=status),
+                patch.object(sys, 'stdin') as stdin,
+                patch.object(scanner, 'scan_manifest', wraps=scanner.scan_manifest) as scan,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                stdin.buffer.read.side_effect = chunks
+                self.assertEqual(scanner.main(['--root', str(self.directory)]), status)
+                report = json.loads(stdout.getvalue())
+                self.assertEqual(report['status'], result)
+                self.assertEqual(stderr.getvalue(), '')
+                self.assertEqual(stdin.buffer.read.call_count, len(chunks))
+                if status == 0:
+                    scan.assert_called_once_with(self.directory, self.manifest)
+                else:
+                    self.assertEqual(report['error'], 'invalid_manifest')
+                    scan.assert_not_called()
+
+    def test_partial_reads_include_the_last_byte_of_the_budget(self):
+        """Reject the first excess byte while accepting EOF at the exact limit."""
+        body = json.dumps(self.manifest).encode()
+        limit = len(body) + 1
+        for final, status in ((b'', 0), (b' ', 2)):
+            with (
+                self.subTest(status=status),
+                patch.object(scanner, 'MAX_INPUT_BYTES', limit),
+                patch.object(sys, 'stdin') as stdin,
+                redirect_stdout(StringIO()) as stdout,
+            ):
+                stdin.buffer.read.side_effect = [body, b' ', final]
+                self.assertEqual(scanner.main(['--root', str(self.directory)]), status)
+                self.assertEqual([item.args[0] for item in stdin.buffer.read.call_args_list],
+                                 [limit + 1, 2, 1])
+                if status:
+                    self.assertEqual(json.loads(stdout.getvalue())['error'], 'invalid_manifest')
+
+    def test_unavailable_manifest_input_has_fixed_error(self):
+        """Treat a missing binary stream or a non-byte read as an input error."""
+        with (
+            patch.object(sys, 'stdin', StringIO()),
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(scanner.main(['--root', str(self.directory)]), 2)
+            self.assertEqual(json.loads(stdout.getvalue())['error'], 'read_failed')
+            self.assertEqual(stderr.getvalue(), '')
+        with (
+            patch.object(sys, 'stdin') as stdin,
+            redirect_stdout(StringIO()) as stdout,
+        ):
+            stdin.buffer.read.return_value = None
+            self.assertEqual(scanner.main(['--root', str(self.directory)]), 2)
+            self.assertEqual(json.loads(stdout.getvalue())['error'], 'read_failed')
+
+    def test_report_requires_usable_stdout(self):
+        """Use a fixed output error for clean reports, findings and invalid requests."""
+        cases = (self.manifest, dict(self.manifest, private_terms=['general']), {})
+        for manifest in cases:
+            for mode in ('missing', 'closed', 'missing-both'):
+                with self.subTest(mode=mode, manifest=manifest), StringIO() as diagnostic:
+                    output = None
+                    if mode == 'closed':
+                        output = StringIO()
+                        output.close()
+                    stderr = None if mode == 'missing-both' else diagnostic
+                    with patch('sys.stdin') as stdin, patch('sys.stdout', output), patch('sys.stderr', stderr):
+                        stdin.buffer.read.side_effect = [json.dumps(manifest).encode(), b'']
+                        self.assertEqual(scanner.main(['--root', str(self.directory)]), 2)
+                    self.assertEqual(
+                        diagnostic.getvalue(),
+                        '' if stderr is None else 'could not write publication scan output\n',
+                    )
+
+    def test_flush_failure_preserves_borrowed_stream_and_help_fallback(self):
+        """Leave borrowed output open and retain help on an available stderr."""
+        with StringIO() as output, StringIO() as diagnostic:
+            with (
+                patch('sys.stdin') as stdin,
+                patch('sys.stdout', output),
+                patch('sys.stderr', diagnostic),
+                patch.object(output, 'flush', side_effect=OSError('fixture flush failure')),
+            ):
+                stdin.buffer.read.side_effect = [json.dumps(self.manifest).encode(), b'']
+                self.assertEqual(scanner.main(['--root', str(self.directory)]), 2)
+                self.assertFalse(output.closed)
+                self.assertEqual(diagnostic.getvalue(), 'could not write publication scan output\n')
+        with StringIO() as diagnostic, patch('sys.stdout', None), patch('sys.stderr', diagnostic):
+            with self.assertRaises(SystemExit) as result:
+                scanner.main(['--help'])
+            self.assertEqual(result.exception.code, 0)
+            self.assertIn('--root ROOT', diagnostic.getvalue())
+
+    def test_standalone_closed_output_pipe_is_a_fixed_error(self):
+        """Observe the same diagnostic at buffered flush or unbuffered write."""
+        cases = ((['--root', str(self.directory)], json.dumps(self.manifest).encode()),
+                 (['--help'], b''))
+        for buffering in ([], ['-u']):
+            for arguments, payload in cases:
+                with self.subTest(buffering=buffering, arguments=arguments):
+                    read_end, write_end = os.pipe()
+                    os.close(read_end)
+                    try:
+                        outcome = subprocess.run(
+                            [sys.executable, '-I', '-S', '-B', *buffering, str(SCRIPT), *arguments],
+                            stdout=write_end, stderr=subprocess.PIPE,
+                            input=payload, cwd=ROOT, timeout=10,
+                        )
+                    finally:
+                        os.close(write_end)
+                    self.assertEqual(outcome.returncode, 2)
+                    self.assertEqual(outcome.stderr.splitlines(), [b'could not write publication scan output'])
+
     def test_deep_json_returns_redacted_manifest_error(self):
         payload = '[' * 30000 + '0' + ']' * 30000
         self.assertLess(len(payload.encode('utf-8')), scanner.MAX_INPUT_BYTES)
@@ -143,6 +264,42 @@ class PublicationScanTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['error'], 'unsafe_path')
         self.assertEqual(alias.read_text(encoding='utf-8'), 'generic')
 
+    def test_incomplete_file_read_never_reports_no_match(self):
+        """Reject a short read even when the ordinary file metadata stays the same."""
+        original = self.file.read_bytes()
+        with self.file.open('rb') as stream:
+            read = stream.read
+            with (patch.object(Path, 'open', return_value=stream),
+                  patch.object(stream, 'read', side_effect=lambda _size: read(1)),
+                  self.assertRaises(scanner.ScanError) as caught):
+                scanner.scan_manifest(self.directory, self.manifest)
+        self.assertEqual((caught.exception.code, caught.exception.index), ('file_changed', 0))
+        self.assertEqual(self.file.read_bytes(), original)
+
+    def test_growing_file_reads_only_the_opening_size_plus_one(self):
+        """Bound the physical read while preserving both growth diagnostics."""
+        opening = b'general reusable text\n'
+        limit = len(opening) + 8
+        for growth, reason in ((1, 'file_changed'), (9, 'file_too_large')):
+            with self.subTest(reason=reason):
+                self.file.write_bytes(opening)
+                with self.file.open('rb', buffering=0) as stream:
+                    read, open_file = stream.read, self.file.open
+
+                    def grow_then_read(size):
+                        with open_file('ab', buffering=0) as writer:
+                            writer.write(b'x' * growth)
+                        return read(size)
+
+                    with (patch.object(scanner, 'MAX_FILE_BYTES', limit),
+                          patch.object(Path, 'open', return_value=stream) as open_read,
+                          patch.object(stream, 'read', side_effect=grow_then_read) as read_data,
+                          self.assertRaises(scanner.ScanError) as caught):
+                        scanner.scan_manifest(self.directory, self.manifest)
+                    open_read.assert_called_once_with('rb', buffering=0)
+                    read_data.assert_called_once_with(len(opening) + 1)
+                self.assertEqual((caught.exception.code, caught.exception.index), (reason, 0))
+
     def test_access_denial_has_distinct_redacted_error(self):
         info = self.file.lstat()
         with patch.object(Path, 'open', side_effect=PermissionError('private-fixture-path')):
@@ -227,10 +384,12 @@ class PublicationScanRootArgumentTests(unittest.TestCase):
             redirect_stdout(StringIO()) as stdout,
             redirect_stderr(StringIO()) as stderr,
         ):
-            stdin.buffer.read.return_value = json.dumps(manifest).encode('utf-8')
+            body = json.dumps(manifest).encode('utf-8')
+            stdin.buffer.read.side_effect = [body, b'']
             self.assertEqual(scanner.main(['--root', root]), 0)
         validate.assert_called_once_with(root)
-        stdin.buffer.read.assert_called_once_with(scanner.MAX_INPUT_BYTES + 1)
+        self.assertEqual([item.args[0] for item in stdin.buffer.read.call_args_list],
+                         [scanner.MAX_INPUT_BYTES + 1, scanner.MAX_INPUT_BYTES + 1 - len(body)])
         scan.assert_called_once_with(ROOT, manifest)
         self.assertEqual(json.loads(stdout.getvalue()), report)
         self.assertEqual(stderr.getvalue(), '')

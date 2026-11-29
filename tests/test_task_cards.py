@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -537,6 +538,138 @@ class TaskCardWindowsPathTests(unittest.TestCase):
 
 
 class TaskCardStdinTests(unittest.TestCase):
+    def test_unreadable_stdin_has_a_fixed_error_and_stays_borrowed(self):
+        """Map read failure without exposing the detail or closing caller input."""
+
+        class UnreadableInput(io.BytesIO):
+            def read1(self, size=-1):
+                raise OSError("controlled read failure detail")
+
+        for mode in ("generate", "validate"):
+            with self.subTest(mode=mode), UnreadableInput() as source:
+                output, errors = io.StringIO(), io.StringIO()
+                with (patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
+                      patch.object(sys, "stdout", output),
+                      patch.object(sys, "stderr", errors)):
+                    self.assertEqual(cards.main([mode]), 2)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {"valid": False, "error": "unable to read stdin"})
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(source.closed)
+
+    def test_result_output_failure_respects_stream_ownership(self):
+        """Only standalone result delivery closes an unavailable output stream."""
+        source = source_graph()
+        requests = (("generate", source),
+                    ("validate", {"source": source, "bundle": cards.generate_cards(source)}),
+                    ("generate", {}))
+        for mode, request in requests:
+            for owns_stdout in (False, True):
+                with self.subTest(mode=mode, owns_stdout=owns_stdout, invalid=not request):
+                    raw = io.BytesIO(json.dumps(request).encode("utf-8"))
+                    output, errors = io.StringIO(), io.StringIO()
+                    with (patch.object(sys, "stdin", SimpleNamespace(buffer=raw)),
+                          patch.object(sys, "stdout", output),
+                          patch.object(sys, "stderr", errors),
+                          patch.object(output, "write", side_effect=OSError("controlled write detail")),
+                          patch.object(output, "flush", wraps=output.flush) as flush):
+                        if owns_stdout:
+                            self.assertEqual(cards.main([mode], _owns_stdout=True), 1)
+                        else:
+                            with self.assertRaisesRegex(OSError, "controlled write detail"):
+                                cards.main([mode])
+                    self.assertEqual(output.closed, owns_stdout)
+                    self.assertFalse(raw.closed)
+                    flush.assert_not_called()
+                    expected = "task card output unavailable\n" if owns_stdout else ""
+                    self.assertEqual(errors.getvalue(), expected)
+
+    def test_real_cli_rejects_invalid_mode_before_reading_stdin(self):
+        """Reject both invalid positional forms without observing stdin."""
+        marker = "INERT_MODE_EXAMPLE"
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for args in ((marker,), ("--", marker)):
+            with self.subTest(args=args), subprocess.Popen(
+                [*command, *args], cwd=ROOT, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as process:
+                try:
+                    # The parent keeps stdin open until the child exits.
+                    self.assertEqual(process.wait(timeout=15), 2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    self.fail("invalid mode waited for stdin")
+                self.assertEqual(process.stdout.read(), b"")
+                errors = process.stderr.read()
+                self.assertNotIn(marker.encode("ascii"), errors)
+                self.assertTrue(errors.rstrip().endswith(
+                    b"error: invalid Task Cards mode. Use --help for usage."))
+
+    def test_standalone_help_reports_unavailable_stdout(self):
+        """Report a broken help pipe for both buffered and unbuffered output."""
+        script = str(ROOT / "scripts/task_cards_a61e2c97.py")
+        for flags, help_flag in (((), "--help"), (("-u",), "-h")):
+            with self.subTest(flags=flags):
+                reader, writer = os.pipe()
+                os.close(reader)
+                try:
+                    process = subprocess.Popen(
+                        [sys.executable, "-I", "-S", "-B", *flags, script, help_flag],
+                        cwd=ROOT, stdin=subprocess.DEVNULL,
+                        stdout=writer, stderr=subprocess.PIPE,
+                    )
+                finally:
+                    os.close(writer)
+                with process:
+                    try:
+                        _, errors = process.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                        self.fail("standalone help did not exit")
+                self.assertEqual(process.returncode, 1)
+                self.assertEqual(errors.splitlines(), [b"task card output unavailable"])
+
+    def test_imported_help_preserves_caller_stdout(self):
+        """Leave the calling process in control of its output stream."""
+        with io.StringIO() as output:
+            with (patch.object(sys, "stdout", output),
+                  patch.object(sys, "stdin", object()),
+                  patch.object(output, "flush", wraps=output.flush) as flush,
+                  patch.object(output, "close", wraps=output.close) as close,
+                  self.assertRaises(SystemExit) as exit_code):
+                cards.main(["--help"])
+            self.assertEqual(exit_code.exception.code, 0)
+            self.assertIn("usage:", output.getvalue())
+            flush.assert_not_called()
+            close.assert_not_called()
+
+    def test_real_cli_redacts_extra_arguments_before_reading_stdin(self):
+        """Both modes reject extra arguments before observing caller input."""
+        marker = "INERT_TASK_CARD_SELECTOR_SAMPLE"
+        diagnostic = b"error: unexpected arguments. Use --help for usage."
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for args in (("generate", marker), ("validate", "--unused=" + marker),
+                     ("generate", "--", marker), ("--", "validate", marker)):
+            with self.subTest(args=args), subprocess.Popen(
+                [*command, *args], cwd=ROOT, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as process:
+                try:
+                    # Leave the empty input pipe open until the command exits.
+                    self.assertEqual(process.wait(timeout=15), 2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    self.fail("extra arguments waited for stdin")
+                self.assertEqual(process.stdout.read(), b"")
+                errors = process.stderr.read()
+                self.assertNotIn(marker.encode("ascii"), errors)
+                self.assertTrue(errors.rstrip().endswith(diagnostic))
+
     def test_real_cli_reads_utf8_independent_of_locale(self):
         owner = "M\u00fcnchen"
         task = task_slice("review", owner=owner, writes={"work/caf\u00e9.py": owner})

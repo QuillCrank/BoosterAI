@@ -275,6 +275,77 @@ class ProjectIndexTests(unittest.TestCase):
         self.assertEqual(index.read_bytes(),before)
 
 
+class ProjectIndexReadBudgetTests(unittest.TestCase):
+    def test_growth_reads_at_most_opening_size_and_one_extra_byte(self):
+        '''Grow only an owned file after the actual reader has opened it.'''
+        root = workspace(self)
+        original_open = Path.open
+        opening = b'owned selected record'
+        index_limit = 8 * 1024 * 1024
+
+        for name, include_bytes, new_size, message in (
+            ('source', False, 2 * 1024 * 1024, 'project index source changed'),
+            ('index', True, 2 * 1024 * 1024, 'project index source changed'),
+            ('oversize', True, index_limit + 1, 'project index exceeds size limit'),
+        ):
+            with self.subTest(name=name):
+                path = root / (name + '.txt')
+                path.write_bytes(opening)
+                reads = []
+
+                class GrowingReader:
+                    def __init__(self, stream):
+                        self.stream = stream
+
+                    def __enter__(self):
+                        self.stream.__enter__()
+                        return self
+
+                    def __exit__(self, *args):
+                        return self.stream.__exit__(*args)
+
+                    def fileno(self):
+                        return self.stream.fileno()
+
+                    def read(self, count):
+                        if not reads:
+                            with original_open(path, 'ab') as writer:
+                                writer.truncate(new_size)
+                        data = self.stream.read(count)
+                        reads.append((count, len(data)))
+                        return data
+
+                def observe_open(selected, *args, **kwargs):
+                    stream = original_open(selected, *args, **kwargs)
+                    if selected == path and args == ('rb',):
+                        return GrowingReader(stream)
+                    return stream
+
+                with (patch.object(Path, 'open', observe_open),
+                      self.assertRaisesRegex(ValueError, '^' + message + '$')):
+                    p.project_index_read_file(root, path.name, include_bytes=include_bytes)
+                self.assertEqual(sum(count for count, _ in reads), len(opening) + 1)
+                self.assertEqual(sum(size for _, size in reads), len(opening) + 1)
+                self.assertEqual(path.stat().st_size, new_size)
+
+    def test_empty_and_multiple_chunk_files_keep_exact_observations(self):
+        '''Keep empty and large stable source hashes and optional bytes exact.'''
+        root = workspace(self)
+        for content in (b'', b'owned data' * (128 * 1024)):
+            path = root / 'stable.txt'
+            path.write_bytes(content)
+            for include_bytes in (False, True):
+                with self.subTest(size=len(content), include_bytes=include_bytes):
+                    observed, raw, identity = p.project_index_read_file(
+                        root, path.name, include_bytes=include_bytes,
+                    )
+                    self.assertEqual(observed, {
+                        'size': len(content), 'sha256': hashlib.sha256(content).hexdigest(),
+                    })
+                    self.assertEqual(raw, content if include_bytes else None)
+                    self.assertEqual(identity, p.project_index_identity(path.lstat()))
+
+
 class ProjectIndexSearchRootTests(unittest.TestCase):
     def test_rejects_empty_blank_and_repeated_roots_before_search(self):
         cases = (

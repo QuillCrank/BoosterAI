@@ -64,6 +64,21 @@ class PlanTests(unittest.TestCase):
         for field,value in [('kind','mock'),('revision','old'),('target','different')]:
             bad=copy.deepcopy(p); bad['nodes'][0]['evidence'][field]=value
             with self.assertRaises(ValueError): b.validate(bad)
+    def test_blank_dependency_id_has_a_specific_diagnostic(self):
+        """Distinguish blank dependency entries and preserve traversal order."""
+        cases = (
+            ([""], "dependency id must be nonempty"),
+            ([" \t"], "dependency id must be nonempty"),
+            (["missing", ""], "unknown dependency missing"),
+            (["", "missing"], "dependency id must be nonempty"),
+        )
+        for dependencies, expected in cases:
+            with self.subTest(dependencies=dependencies):
+                example = plan()
+                example["nodes"][0]["depends_on"] = dependencies
+                with self.assertRaisesRegex(ValueError, "^" + expected + "$"):
+                    b.validate(example)
+
     def test_cycle_and_unknown(self):
         for dependency in ['a','missing']:
             p=plan();p['nodes'][0]['depends_on']=[dependency]
@@ -80,25 +95,15 @@ class PlanTests(unittest.TestCase):
 
     def test_validate_cli_rejects_nonstandard_json_number_literals(self):
         plan_path = ROOT / 'virtual-plan.json'
-        original_read_text = Path.read_text
         plan_prefix = json.dumps(plan())[:-1] + ', "metadata": '
 
         def validate_metadata(metadata):
-            reads = []
-
-            def read_text(path, encoding=None, errors=None):
-                if path != plan_path:
-                    return original_read_text(path, encoding=encoding, errors=errors)
-                reads.append(path)
-                self.assertEqual(encoding, 'utf-8-sig')
-                self.assertIn(errors, (None, 'strict'))
-                return plan_prefix + metadata + '}'
-
+            text = plan_prefix + metadata + '}'
             with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-                  patch.object(Path, 'read_text', read_text),
+                  patch.object(b, '_read_complete_text', return_value=(text.encode('utf-8'), text, None)) as read,
                   redirect_stdout(io.StringIO()) as stdout):
                 status = b.main()
-            self.assertEqual(reads, [plan_path])
+            read.assert_called_once_with(plan_path, 'utf-8-sig', 'plan file changed while reading')
             return status, json.loads(stdout.getvalue())
 
         for literal in ('NaN', 'Infinity', '-Infinity'):
@@ -115,35 +120,62 @@ class PlanTests(unittest.TestCase):
         plan_path = ROOT / 'virtual-plan.json'
         plan_json = json.dumps(plan())
         with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-              patch.object(b, 'Path') as path,
+              patch.object(b, '_read_plan_text', return_value=plan_json) as read,
               patch.object(b.json, 'loads', side_effect=RecursionError('decoder detail')) as decode,
               redirect_stdout(io.StringIO()) as stdout,
               redirect_stderr(io.StringIO()) as stderr):
-            path.return_value.read_text.return_value = plan_json
             status = b.main()
 
+        read.assert_called_once_with(plan_path)
         decode.assert_called_once()
         self.assertEqual(decode.call_args.args[0], plan_json)
         self.assertEqual(status, 1)
         self.assertEqual(json.loads(stdout.getvalue()), {'error': 'plan JSON nesting is too deep'})
         self.assertEqual(stderr.getvalue(), '')
 
+    def test_growing_plan_does_not_read_past_opening_size_plus_one(self):
+        """The actual file descriptor never advances past the single growth byte."""
+        path = workspace(self) / 'growing-plan.json'
+        document = json.dumps(plan()).encode('utf-8')
+        addition = b' ' * (512 * 1024)
+        path.write_bytes(document)
+        fstat = os.fstat
+        offsets = []
+
+        def observe(descriptor):
+            info = fstat(descriptor)
+            offsets.append(os.lseek(descriptor, 0, os.SEEK_CUR))
+            if len(offsets) == 1:
+                with path.open('ab') as growing:
+                    growing.write(addition)
+            return info
+
+        with patch.object(b.os, 'fstat', side_effect=observe):
+            with self.assertRaisesRegex(ValueError, '^plan file changed while reading$'):
+                b._read_plan_text(path)
+        self.assertEqual(offsets, [0, len(document) + 1])
+        self.assertEqual(path.read_bytes(), document + addition)
+
+
+
 class SelfCheckDuplicateRoutingTests(unittest.TestCase):
     """Exercise the actual source checker without a workspace fixture."""
 
     def _check_with_text(self, document, text):
-        original_read_text = Path.read_text
+        read_document = b._read_self_check_document
         overlaid = []
 
-        def read_text(path, *args, **kwargs):
+        def overlay_text(path, label):
+            raw, decoded, opened = read_document(path, label)
             if path == document:
+                # These cases substitute parser input only, leaving file evidence real.
                 overlaid.append(path)
-                return text
-            return original_read_text(path, *args, **kwargs)
+                decoded = text
+            return raw, decoded, opened
 
         argv = ['booster.py', 'self-check', '--root', str(ROOT)]
         with (patch.object(sys, 'argv', argv),
-              patch.object(Path, 'read_text', read_text),
+              patch.object(b, '_read_self_check_document', overlay_text),
               redirect_stdout(io.StringIO()) as stdout):
             status = b.main()
 
@@ -217,7 +249,7 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
             suffix = f']({target})'
             incomplete = (
                 suffix,
-                f'<!-- [Hidden -->{suffix}',
+                f'Text <!-- [Hidden -->{suffix}',
                 f'`[Hidden`{suffix}',
                 rf'\[Escaped{suffix}',
                 rf'[Escaped close\{suffix}',
@@ -230,6 +262,70 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
             for label in valid_labels:
                 with self.subTest(target=target, label=label):
                     self.assertEqual(check(f'[{label}]({target})'), expected)
+
+    def test_uri_autolinks_do_not_supply_or_duplicate_routes(self):
+        target = 'references/operating-algorithm.md'
+        visible = f'[Workflow]({target})'
+        hidden = f'<https://example.test/[Workflow]({target})>'
+        self.assertEqual(self._check_bundled_body(hidden), (1, {'error': 'no bundled references'}))
+        status, report = self._check_bundled_body(f'{hidden} {visible}')
+        self.assertEqual((status, report['references_checked']), (0, [target]))
+
+        canonical = '[Canonical](../../../SKILL.md)'
+        hidden_canonical = f'<custom+scheme:example/{canonical}>'
+        self.assertEqual(self._check_registration_body(hidden_canonical),
+                         (1, {'error': 'Codex registration is missing its canonical skill link'}))
+        status, report = self._check_registration_body(f'{hidden_canonical} {canonical}')
+        self.assertEqual((status, report['codex_repo_registration']), (0, 'present_valid'))
+
+        path = 'references/example<xx:marker>.md'
+        self.assertEqual(b.plain_link_targets(f'[Workflow]({path})', r'\]\((references/[^)]+)\)'),
+                         [path])
+
+    def test_outer_list_items_bound_multiline_route_labels(self):
+        """Keep complete routes within an item and reject labels spanning items."""
+        routes = (
+            (self._check_bundled_body, 'references/operating-algorithm.md',
+             'no bundled references'),
+            (self._check_registration_body, '../../../SKILL.md',
+             'Codex registration is missing its canonical skill link'),
+        )
+        for check, target, missing_error in routes:
+            link = f'[Guide]({target})'
+            ending = f'continued]({target})'
+            visible = check(link)
+            self.assertEqual(visible[0], 0)
+            missing = (1, {'error': missing_error})
+            interrupted_labels = (
+                ('bullet siblings', ('- [Open', f'- Another item]({target})')),
+                ('ordered siblings', ('1. [Open', f'2. Another item]({target})')),
+                ('bullet interrupts paragraph', ('[Open', f'- Another item]({target})')),
+                ('first ordinal interrupts paragraph', ('[Open', f'1. {ending}')),
+                ('list starts at two after blank', (
+                    'Introduction.', '', '2. [Open', f'3. Another item]({target})',
+                )),
+            )
+            complete_labels = (
+                ('bullet item continuation', ('- [Open', f'  {ending}')),
+                ('ordered item continuation', ('1. [Open', f'   {ending}')),
+                ('item two continuation after blank', ('Introduction.', '', '2. [Open', f'   {ending}')),
+                ('noninitial ordinals in paragraph', ('[Open', '2. ordinary text', f'3. {ending}')),
+                ('lazy quote continuation', ('> [Open', ending)),
+                ('backtick in previous item', ('1. Before `', f'2. {link}`')),
+                ('inline HTML in previous item', ('1. Before <span title="', f'2. {link}">')),
+            )
+            same_item_code_span = ('1. Before `', f'   {link}`')
+            for newline in ('\n', '\r\n'):
+                for case, lines in interrupted_labels:
+                    with self.subTest(target=target, newline=newline, case=case, visible=False):
+                        self.assertEqual(check(newline.join(lines)), missing)
+                    with self.subTest(target=target, newline=newline, case=case, visible=True):
+                        self.assertEqual(check(newline.join((*lines, '', link))), visible)
+                for case, lines in complete_labels:
+                    with self.subTest(target=target, newline=newline, case=case):
+                        self.assertEqual(check(newline.join(lines)), visible)
+                with self.subTest(target=target, newline=newline, case='backticks in same item'):
+                    self.assertEqual(check(newline.join(same_item_code_span)), missing)
 
     def test_malformed_destinations_do_not_hide_or_add_routes(self):
         routes = (

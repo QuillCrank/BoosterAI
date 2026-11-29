@@ -244,6 +244,28 @@ class MermaidFixtureTests(unittest.TestCase):
         result = schema.parse_mermaid(inside_python + actual)
         self.assertEqual([node["id"] for node in result["nodes"]], ["A", "B"])
 
+    def test_ordinary_quoted_fence_after_a_separated_paragraph(self):
+        """An explicit blank ends an ordinary paragraph at the first quote level."""
+        graph = document(["A[Actual] --> B[End]"])
+        fake = "> \x60\x60\x60mermaid\n> flowchart TD\n> C[Example] --> D[End]\n> \x60\x60\x60\n"
+        for ending in ("\n", "\r\n", "\r"):
+            expected = schema.parse_mermaid(graph.replace("\n", ending))
+            for paragraph in ("> Example.\n", "> First line.\n> Second line.\n"):
+                for marker in ("~~~~", "\x60\x60\x60\x60"):
+                    with self.subTest(ending=ending, paragraph=paragraph, marker=marker):
+                        ordinary = "> " + marker + "markdown\n" + fake + "> " + marker + "\n\n"
+                        raw = (paragraph + ">  \n>\n" + ordinary + graph).replace("\n", ending)
+                        actual = schema.parse_mermaid(raw)
+                        self.assertEqual(actual, dict(expected, source_sha256=hashlib.sha256(
+                            raw.encode("utf-8")).hexdigest()))
+        for prefix in ("> Example.\n>\n",
+                       "> - List item.\n>\n>   ~~~text\n",
+                       ">   ~~~~text\n> Literal line.\n>\n> ~~~text\n"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(
+                ValueError, "^unsupported Mermaid container$"
+            ):
+                schema.parse_mermaid(prefix + fake + "\n" + graph)
+
     def test_unterminated_unrelated_fence_invalidates_the_document(self):
         """An ambiguous open code fence cannot be silently ignored."""
         actual = document(["A[Actual] --> B[End]"])

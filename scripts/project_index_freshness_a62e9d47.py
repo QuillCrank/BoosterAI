@@ -63,8 +63,39 @@ def check_freshness(project, path, *additional_paths):
     }
 
 
+def _write_stdout(text, *, end='\n'):
+    """Emit standalone output without taking ownership of an imported caller's stream."""
+    output = sys.stdout
+    if __name__ != '__main__' or output is None:
+        print(text, end=end, file=output)
+        return True
+
+    payload = text + end
+    try:
+        if output.write(payload) != len(payload):
+            raise OSError('short stdout write')
+        output.flush()
+    except (OSError, ValueError):
+        if output is sys.__stdout__:
+            # Prevent a second failing flush at interpreter shutdown.
+            try:
+                output.close()
+            except (OSError, ValueError):
+                pass
+        print(json.dumps({'status': 'ERROR', 'error': 'output_unavailable'}), file=sys.stderr)
+        return False
+    return True
+
+
 class _FreshnessArgumentParser(argparse.ArgumentParser):
     """Keep caller-provided argument values out of CLI errors."""
+
+    def print_help(self, file=None):
+        """Check delivery of ordinary standalone help to its default stream."""
+        if __name__ != '__main__' or file is not None or sys.stdout is None:
+            return super().print_help(file)
+        if not _write_stdout(self.format_help(), end=''):
+            self.exit(1)
 
     def error(self, _message):
         super().error('invalid arguments. Use --help for usage.')
@@ -89,7 +120,8 @@ def main(argv=None):
         result = {'status': 'ERROR', 'error': 'access_denied'}
     except (OSError, ValueError, RecursionError):
         result = {'status': 'ERROR', 'error': 'index_or_source_unavailable'}
-    print(json.dumps(result))
+    if not _write_stdout(json.dumps(result)):
+        return 1
     if args.require_current and result['status'] == 'STALE':
         return 3
     return int(result['status'] == 'ERROR')

@@ -155,19 +155,32 @@ def _identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_nlink)
 
 
-def _read_hash(root, relative):
+def _read_hash(root, relative, *, max_bytes=None):
     """Read and hash one actual regular file, or return None if it is absent.
 
     ``root`` is a checked project directory and ``relative`` is the contained
-    filename. Return the lowercase SHA-256 of its bytes, or None if it is absent.
+    filename. Return the lowercase SHA-256 of its bytes, or None if it is absent
+    or exceeds the optional byte limit. Without a limit, request at most the
+    opening size plus one byte to detect growth.
     Open/read errors propagate; unsafe or observably changed files raise
     ValueError. The function opens and reads the file without writing it. Identity
     checks do not prevent hostile races, so coordinate concurrent writers.
     """
+    return _read_observation(root, relative, max_bytes=max_bytes)[0]
+
+
+def _read_observation(root, relative, *, max_bytes=None):
+    """Return the file hash and the metadata checked on the open descriptor.
+
+    An absent file or a read exceeding the explicit limit has neither a digest
+    nor metadata. The caller can compare this observation with the closing path.
+    """
     path, exists = _path(root, relative)
     if not exists:
-        return None
+        return None, None
     before = path.lstat()
+    if max_bytes is not None and before.st_size > max_bytes:
+        return None, None
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(path, flags)
     try:
@@ -175,18 +188,27 @@ def _read_hash(root, relative):
         _require(stat.S_ISREG(opened.st_mode) and opened.st_nlink == 1
                  and _identity(opened) == _identity(before), "file changed before read: " + relative)
         digest = hashlib.sha256()
+        bytes_read = 0
+        read_limit = opened.st_size if max_bytes is None else max_bytes
         while True:
-            chunk = os.read(descriptor, 1024 * 1024)
+            read_size = min(1024 * 1024, read_limit - bytes_read + 1)
+            chunk = os.read(descriptor, read_size)
             if not chunk:
+                break
+            bytes_read += len(chunk)
+            if bytes_read > read_limit:
+                if max_bytes is not None:
+                    return None, None
                 break
             digest.update(chunk)
         after = os.fstat(descriptor)
         checked_path, still_exists = _path(root, relative)
         _require(still_exists and checked_path == path
+                 and bytes_read == before.st_size
                  and _identity(after) == _identity(before)
                  and _identity(path.lstat()) == _identity(before),
                  "file changed during read: " + relative)
-        return digest.hexdigest()
+        return digest.hexdigest(), _identity(opened)
     finally:
         os.close(descriptor)
 
@@ -360,9 +382,11 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
     each ID in ``denied`` blocks only that slice and descendants without reading
     their files. Return ordered states, ready and nonconflicting parallel-ready
     IDs, retained evidence and limitations. Missing inputs or blocked dependencies
-    prevent readiness. Invalid plans or unsafe paths raise ValueError; file access
-    errors propagate. This function reads files but never writes or runs code. It
-    cannot authenticate prior evidence or prove the expected hash is correct.
+    prevent readiness. A closing metadata check rejects changes to observed paths
+    before readiness or prior evidence can be returned. The checks do not form an
+    atomic project snapshot. Invalid plans or unsafe paths raise ValueError; file
+    access errors propagate. This function reads files but never writes or runs
+    code. It cannot authenticate prior evidence or the expected hash.
     Ready and continuation fields concern file observations only. Every returned
     result explicitly sets product_acceptance_verified and execution_authorized
     to False; the responsible host must separately establish those facts.
@@ -398,6 +422,7 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
                 "evidence": dict(previous), "limitations": limitations}
     base = _root(root)
     results, evidence, fingerprints, seen_files = {}, {}, {}, {}
+    observed_paths = {}
     for item in order:
         node = nodes[item]
         if item in denied or any(results[dep]["state"] in ("DENIED", "BLOCKED")
@@ -409,18 +434,14 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
         for path in node["file_owners"]:
             _path(base, path)
         def capture(path):
-            """Read a project-relative file and track its observation within this call.
-
-            Given ``path``, return the lowercase content hash or None if absent,
-            and update the enclosing ``seen_files`` map. Raise ValueError if a
-            repeated read changes; propagate filesystem errors from the read. This
-            helper reads the file but does not modify it.
-            """
-            value = _read_hash(base, path)
+            """Record a content hash and the metadata verified during its read."""
+            value, file_state = _read_observation(base, path)
             key = _file_key(path)
-            _require(key not in seen_files or seen_files[key] == value,
+            _require((key not in seen_files or seen_files[key] == value)
+                     and (path not in observed_paths or observed_paths[path] == file_state),
                      "file changed between slice reads: " + path)
             seen_files[key] = value
+            observed_paths[path] = file_state
             return value
         inputs = {path: capture(path) for path in node["inputs"]}
         outputs = {path: capture(path) for path in node["outputs"]}
@@ -464,6 +485,16 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
             parallel_ready.append(item)
             used_owners.add(node["owner"])
             used_files.update(claimed)
+
+    # Later observations may outlast an earlier file's verified read.
+    for relative, file_state in observed_paths.items():
+        path, exists = _path(base, relative)
+        try:
+            closing_state = _identity(path.lstat()) if exists else None
+        except FileNotFoundError:
+            closing_state = None
+        _require(closing_state == file_state, "file changed during evaluation: " + relative)
+
     return {"continuation_permitted": bool(ready),
             "product_acceptance_verified": False, "execution_authorized": False,
             "denied": sorted(denied),

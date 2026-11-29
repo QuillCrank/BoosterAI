@@ -4,7 +4,9 @@ from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 import io
 import json
+import runpy
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -22,12 +24,46 @@ class FreshnessCliArgumentTest(unittest.TestCase):
             patch.object(FRESHNESS, 'check_freshness',
                          side_effect=AssertionError('unexpected freshness comparison')) as check,
             redirect_stdout(io.StringIO()) as stdout,
+            patch.object(stdout, 'flush') as flush,
             redirect_stderr(io.StringIO()) as stderr,
             self.assertRaises(SystemExit) as exit_info,
         ):
             FRESHNESS.main(argv)
         check.assert_not_called()
+        flush.assert_not_called()
+        self.assertFalse(stdout.closed)
         return exit_info.exception.code, stdout.getvalue(), stderr.getvalue()
+
+    def test_standalone_reports_short_stdout_and_flush_failure(self):
+        """Exercise the entry with a borrowed stream and no project index."""
+        result_args = ('--root', str(SCRIPT), '--path', 'sample', '--require-current')
+        cases = (
+            ('zero write', lambda text: 0, None),
+            ('short write', lambda text: len(text) - 1, None),
+            ('flush I/O error', len, OSError('controlled flush failure')),
+            ('flush closed stream', len, ValueError('controlled flush failure')),
+        )
+        for args in (('--help',), result_args):
+            for label, write, flush_error in cases:
+                with self.subTest(args=args, label=label):
+                    output = io.StringIO()
+                    with (
+                        patch.object(output, 'write', side_effect=write) as write_output,
+                        patch.object(output, 'flush', side_effect=flush_error) as flush_output,
+                        patch.object(output, 'close', wraps=output.close) as close_output,
+                        patch.object(sys, 'argv', [str(SCRIPT), *args]),
+                        patch.object(sys, 'stdout', output),
+                        redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as caught,
+                    ):
+                        runpy.run_path(str(SCRIPT), run_name='__main__')
+
+                    self.assertEqual(caught.exception.code, 1)
+                    self.assertEqual(stderr.getvalue(),
+                                     '{"status": "ERROR", "error": "output_unavailable"}\n')
+                    write_output.assert_called_once()
+                    self.assertEqual(flush_output.call_count, int(flush_error is not None))
+                    close_output.assert_not_called()
 
     def test_unknown_arguments_are_not_echoed(self):
         unknown = '--fictional-option'
@@ -94,10 +130,13 @@ class FreshnessCliArgumentTest(unittest.TestCase):
         with (
             patch.object(FRESHNESS, 'check_freshness', return_value=report, side_effect=error) as check,
             redirect_stdout(io.StringIO()) as stdout,
+            patch.object(stdout, 'flush') as flush,
             redirect_stderr(io.StringIO()) as stderr,
         ):
             code = FRESHNESS.main(argv)
         check.assert_called_once_with(root, *paths)
+        flush.assert_not_called()
+        self.assertFalse(stdout.closed)
         self.assertEqual(stderr.getvalue(), '')
         return code, stdout.getvalue()
 

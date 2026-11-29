@@ -9,9 +9,11 @@ import hashlib
 import io
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -463,6 +465,100 @@ class FlowBindBudgetTests(unittest.TestCase):
                      "error": "bound source and cards exceed compact validation request limit"}),
             )
             self.assertEqual(flow.bind_node(SYNTHETIC_DOCUMENT, drafts, "C", slices), bound)
+
+
+class FlowBindSnapshotTests(unittest.TestCase):
+    def test_bound_card_source_is_independent_of_caller_slices(self):
+        """Keep the returned source and validated bundle in agreement after edits."""
+        document = '```mermaid\nflowchart TD\nA[Read sample] --> B[Compare sample]\n```\n'
+        bundle = flow.generate_drafts(document)
+        slices = [task_slice("piece")]
+        result = flow.bind_node(document, bundle, "A", slices)
+        expected = copy.deepcopy(slices)
+        bound_slices = result["card_source"]["nodes"][0]["slices"]
+
+        slices[0]["inputs"].append("Later caller input")
+        slices[0]["real_test"]["expected"] = "Later caller expectation"
+        self.assertEqual(bound_slices, expected)
+        self.assertTrue(flow._TASKS.validate_cards(result["card_source"], result["card_bundle"])["valid"])
+
+        bound_slices[0]["file_owners"]["work/piece.py"] = "Another owner"
+        self.assertEqual(slices[0]["file_owners"], expected[0]["file_owners"])
+
+
+
+class FlowCardsOutputTests(unittest.TestCase):
+    def test_unreadable_stdin_returns_fixed_json_without_closing_input(self):
+        """A failed read uses the ordinary JSON error protocol."""
+
+        class UnreadableInput(io.BytesIO):
+            def read(self, size=-1):
+                raise OSError("controlled input detail")
+
+        for mode in ("drafts", "bind"):
+            with self.subTest(mode=mode), UnreadableInput() as source:
+                output, errors = io.StringIO(), io.StringIO()
+                with (patch.object(sys, "stdin", SimpleNamespace(buffer=source)),
+                      patch.object(sys, "stdout", output),
+                      patch.object(sys, "stderr", errors)):
+                    self.assertEqual(flow.main([mode]), 2)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {"valid": False, "error": "unable to read stdin"})
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(source.closed)
+
+    def test_result_stdout_failure_preserves_caller_ownership(self):
+        """Only the standalone command closes failed stdout."""
+        document = "```mermaid\nflowchart TD\nA[Read] --> B[Compare]\n```\n"
+        for mode, data in (("drafts", document.encode("utf-8")), ("bind", b"{}")):
+            for owns_stdout in (False, True):
+                with self.subTest(mode=mode, owns_stdout=owns_stdout):
+                    raw = io.BytesIO(data)
+                    output, errors = io.StringIO(), io.StringIO()
+                    with (patch.object(sys, "stdin", SimpleNamespace(buffer=raw)),
+                          patch.object(sys, "stdout", output),
+                          patch.object(sys, "stderr", errors),
+                          patch.object(output, "write", side_effect=OSError("controlled output detail")),
+                          patch.object(output, "flush", wraps=output.flush) as flush):
+                        if owns_stdout:
+                            self.assertEqual(flow.main([mode], _owns_stdout=True), 1)
+                        else:
+                            with self.assertRaisesRegex(OSError, "controlled output detail"):
+                                flow.main([mode])
+                    self.assertFalse(raw.closed)
+                    self.assertEqual(output.closed, owns_stdout)
+                    flush.assert_not_called()
+                    expected = "flow card output unavailable\n" if owns_stdout else ""
+                    self.assertEqual(errors.getvalue(), expected)
+
+    def test_cli_help_reports_unavailable_stdout(self):
+        command = [sys.executable, "-I", "-S", "-B"]
+        entry = str(ROOT / "scripts/flow_cards_f930b1a6.py")
+        for flag in ("-h", "--he", "--help"):
+            for buffering in ([], ["-u"]):
+                with self.subTest(flag=flag, buffering=buffering):
+                    reader, writer = os.pipe()
+                    try:
+                        os.close(reader)
+                        result = subprocess.run(
+                            [*command, *buffering, entry, flag], cwd=ROOT, stdout=writer,
+                            stderr=subprocess.PIPE, timeout=15, check=False,
+                        )
+                    finally:
+                        os.close(writer)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.splitlines(), [b"flow card output unavailable"])
+
+    def test_embedded_help_preserves_caller_stdout(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.object(sys, "stdout", output), patch.object(sys, "stderr", errors),
+              patch.object(output, "flush") as flush, self.assertRaises(SystemExit) as stop):
+            flow.main(["--help"])
+        self.assertEqual(stop.exception.code, 0)
+        self.assertTrue(output.getvalue().startswith("usage:"))
+        self.assertEqual(errors.getvalue(), "")
+        self.assertFalse(output.closed)
+        flush.assert_not_called()
 
 
 if __name__ == "__main__":
