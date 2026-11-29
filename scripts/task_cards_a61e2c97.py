@@ -92,6 +92,14 @@ def _unique_object(pairs):
     return result
 
 
+def _parse_json_integer(literal):
+    """Decode a JSON integer using the interpreter's current digit limit."""
+    try:
+        return int(literal)
+    except ValueError:
+        raise ValueError("JSON integer exceeds the supported digit limit") from None
+
+
 def _texts(value, name, *, allow_empty=True, paths=False):
     """Validate an ordered text list, optionally using the existing path rules.
 

@@ -96,6 +96,50 @@ def _digest(value):
     return hashlib.sha256(raw).hexdigest()
 
 
+def _source_snapshot(root, relative):
+    """Read one plan and return the SHA-256 of the exact bytes parsed.
+
+    Accept explicit JSON or a marked JSON block in project Markdown. The task-card
+    bundle covers the selected graph and the raw digest covers the entire file.
+    Repeated keys, markers, unsafe paths and changing files fail.
+    """
+    path, exists = _CORE._path(root, relative)
+    opening_size = path.stat().st_size if exists else None
+    _require(opening_size is not None and opening_size <= _MAX_SOURCE, 'source missing or too large')
+    before = _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE)
+    _require(before is not None, 'source changed while reading')
+    with path.open('rb') as stream:
+        raw = stream.read(opening_size + 1)
+    _require(len(raw) == opening_size, 'source changed while reading')
+    raw_sha256 = hashlib.sha256(raw).hexdigest()
+    _require(raw_sha256 == before
+             and _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE) == raw_sha256,
+             'source changed while reading')
+    try:
+        text = raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise ValueError('source file is not valid UTF-8') from None
+    text = text.replace('\r\n', '\n')
+    if path.suffix.lower() == '.md':
+        _require(text.count(_BEGIN) == 1 and text.count(_END) == 1,
+                 'Markdown must contain exactly one harness source block')
+        start = text.index(_BEGIN) + len(_BEGIN)
+        end = text.index(_END)
+        _require(start < end, 'source markers are reversed')
+        text = text[start:end].strip()
+        _require(text.startswith('```json\n') and text.endswith('\n```'),
+                 'harness source must be one JSON fence')
+        text = text[len('```json\n'):-len('\n```')]
+    else:
+        _require(path.suffix.lower() == '.json', 'source must be JSON or Markdown')
+    source = json.loads(text, object_pairs_hook=_CARDS._unique_object,
+                        parse_int=_CARDS._parse_json_integer,
+                        parse_constant=lambda _x: (_ for _ in ()).throw(ValueError('non-finite JSON')))
+    bundle = _CARDS.generate_cards(source)
+    _CARDS.validate_cards(source, bundle)
+    return bundle, {item['id']: item for item in bundle['cards']}, raw_sha256
+
+
 def _source(root, relative):
     """Read one explicit JSON source or one marked JSON block in project Markdown.
 

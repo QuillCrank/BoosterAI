@@ -1,8 +1,11 @@
 """Validate harness API budgets before any ownership or state-file effects."""
+import hashlib
 import importlib.util
+import io
 from pathlib import Path
+import sys
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('harness_input_limits', ROOT / 'scripts/harness_5b7e9c31.py')
@@ -76,6 +79,34 @@ class TestPathContract(unittest.TestCase):
             harness._require_test_path('tests/../example.md')
         with self.assertRaisesRegex(ValueError, 'outside protected partials directories'):
             harness._require_test_path('_boosterAI/_partials/example.md')
+
+
+class SourceIntegerLimit(unittest.TestCase):
+    def test_large_integer_has_fixed_diagnostic_in_json_and_markdown(self):
+        """Reject oversized integer literals before building any task cards."""
+        get_limit = getattr(sys, 'get_int_max_str_digits', None)
+        limit = get_limit() if get_limit is not None else 0
+        if not limit:
+            self.skipTest('interpreter integer digit limit is unavailable or disabled')
+        body = '{"revision":' + '7' * (limit + 1) + ',"nodes":[]}'
+        cases = (
+            ('plan.json', body),
+            ('plan.md', f'{harness._BEGIN}\n```json\n{body}\n```\n{harness._END}'),
+        )
+        for relative, text in cases:
+            data = text.encode('utf-8')
+            path = Mock(spec=Path)
+            path.suffix = Path(relative).suffix
+            path.stat.return_value.st_size = len(data)
+            path.open.return_value = io.BytesIO(data)
+            with self.subTest(relative=relative), \
+                 patch.object(harness._CORE, '_path', return_value=(path, True)), \
+                 patch.object(harness._CORE, '_read_hash',
+                              return_value=hashlib.sha256(data).hexdigest()), \
+                 patch.object(harness._CARDS, 'generate_cards') as generate:
+                with self.assertRaisesRegex(ValueError, '^JSON integer exceeds the supported digit limit$'):
+                    harness._source_snapshot(ROOT, relative)
+                generate.assert_not_called()
 
 
 if __name__ == '__main__':
