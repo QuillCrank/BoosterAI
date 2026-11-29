@@ -395,7 +395,8 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
                 "order": order, "ready": [], "parallel_ready": [], "deferred_ready": [],
                 "nodes": {item: {"state": "HALTED"} for item in order},
                 "denied": sorted(denied), "blocked_descendants": [],
-                "evidence": dict(previous), "limitations": limitations}
+                "evidence": {item: dict(record) for item, record in previous.items()},
+                "limitations": limitations}
     base = _root(root)
     results, evidence, fingerprints, seen_files = {}, {}, {}, {}
     for item in order:
