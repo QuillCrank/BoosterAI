@@ -36,6 +36,7 @@ def candidate_lines(lines):
     """Return exact standalone repeats, or None for unsupported markup."""
     sections, groups, fence = [], {}, None
     list_indent = 0
+    empty_item_blanks = None
     paragraph = False
     for index, line in enumerate(lines):
         marker = FENCE.fullmatch(line)
@@ -43,6 +44,15 @@ def candidate_lines(lines):
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
                 fence = None
             continue
+        if empty_item_blanks is not None:
+            if line.strip(" \t"):
+                empty_item_blanks = None
+            else:
+                empty_item_blanks += 1
+                if empty_item_blanks == 2:
+                    # Two blank lines end an item that has not started its content.
+                    list_indent = 0
+                    empty_item_blanks = None
         if list_indent and line.strip() and not line.startswith(" " * list_indent):
             list_indent = 0
         if marker:
@@ -71,6 +81,7 @@ def candidate_lines(lines):
             elif not paragraph and (empty_item := EMPTY_LIST_ITEM.fullmatch(line)):
                 # An empty item cannot interrupt a paragraph.
                 list_indent = empty_item.end(1) + 1
+                empty_item_blanks = 0
             else:
                 paragraph = bool(
                     PARAGRAPH_TEXT.match(line) and not PARAGRAPH_BOUNDARY.match(line)

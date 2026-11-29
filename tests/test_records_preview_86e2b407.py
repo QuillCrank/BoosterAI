@@ -172,6 +172,36 @@ class RecordsPreviewTests(unittest.TestCase):
         self.assertEqual(report["status"], "REVIEW_ONLY")
         self.assertEqual(report["candidates"], [])
 
+    def test_empty_item_ends_after_two_initial_blank_lines(self):
+        for marker, indent in (("+", "  "), ("*", "  "), ("2.", "   ")):
+            for gap in ("", "\n"):
+                with self.subTest(marker=marker, gap=gap):
+                    report = self.run_preview(
+                        f"# Todo\n## Evidence\n\n{marker}\n{gap}{indent}## Build\n\n"
+                        "- [ ] Improve menu\n- [ ] Improve menu\n"
+                    )
+                    self.assertEqual(report["status"], "REVIEW_ONLY")
+                    self.assertEqual(report["candidates"], [])
+
+            for gap in ("\n\n", " \n\t\n"):
+                with self.subTest(marker=marker, gap=gap):
+                    report = self.run_preview(
+                        f"# Todo\n## Build\n\n{marker}\n{gap}{indent}## Evidence\n\n"
+                        "- [ ] Improve menu\n- [ ] Improve menu\n"
+                    )
+                    self.assertEqual(report["status"], "REVIEW_ONLY")
+                    self.assertEqual(report["candidates"], [])
+
+    def test_later_blank_lines_keep_existing_list_content_nested(self):
+        for item in ("+\n\n  Item body.", "- [ ] Update shell"):
+            with self.subTest(item=item):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{item}\n\n\n  ## Build\n\n"
+                    "- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
     def test_declines_markup_without_claiming_it_was_reviewed(self):
         report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
         self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")
