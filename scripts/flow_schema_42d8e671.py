@@ -25,6 +25,11 @@ _ENDPOINT = rf"{_IDENTIFIER}(?:\[{_TEXT}\]|\{{{_TEXT}\}})?"
 _EDGE = re.compile(rf"^\s*(?P<left>{_ENDPOINT})\s*-->(?:\|(?P<branch>{_TEXT})\|)?\s*(?P<right>{_ENDPOINT})\s*$")
 _NODE = re.compile(rf"^(?P<id>{_IDENTIFIER})(?:\[(?P<action>{_TEXT})\]|\{{(?P<decision>{_TEXT})\}})?$")
 _FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>`{3,}|~{3,})(?P<rest>[^\r\n]*)$")
+_LIST_MARKER = re.compile(r"^ {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+_QUOTE_PREFIX = re.compile(r"^ {0,3}> ?")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_BLOCK_START = re.compile(r"^ {0,3}(?:>|#{1,6}(?=[ \t]|$))")
+_SETEXT_UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$")
 _MERMAID_INFO = re.compile(r"^mermaid(?:[ \t]|$)", re.IGNORECASE)
 _CONTAINER_PREFIX = r"[ \t]*(?:(?:>[ \t]*)|(?:(?:[-+*]|[0-9]+[.)])[ \t]+))*"
 _CONTAINER_MERMAID = re.compile(
@@ -72,6 +77,8 @@ def _diagram(document):
     the exact inner block text, preserving original line endings for hashing.
     Recognize enclosing ordinary code fences before considering Mermaid fences,
     so example text inside another fenced block is never treated as a graph.
+    A flush ordinary fence at a known top-level quote boundary also keeps its
+    marked lines literal. A blank quote line can end a plain quoted paragraph.
     A missing, repeated, unsupported, ambiguous or unterminated fence raises
     ValueError. HTML blocks and Mermaid fences inside list or quote containers
     are rejected rather than interpreted. This is a narrow Markdown profile, not
@@ -81,19 +88,69 @@ def _diagram(document):
     _require(isinstance(document, str) and len(document) <= _MAX_DOCUMENT_CHARS,
              "invalid or oversized Markdown document")
     state = None
+    quote_fence = None
+    top_level_quote = False
+    quoted_paragraph = False
+    list_indent = 0
     captured = []
     content = []
     # Recognize CR/LF endings and retain them for hashing.
     for line in StringIO(document, newline=""):
         text = line.rstrip("\r\n")
+        quote = _QUOTE_PREFIX.match(text)
+        if quote_fence is not None:
+            if quote is not None:
+                closing = _FENCE.fullmatch(text[quote.end():])
+                if closing is not None:
+                    marker, rest = closing["marker"], closing["rest"]
+                    if (marker[0] == quote_fence[0] and len(marker) >= len(quote_fence)
+                            and not rest.strip(" \t")):
+                        indent = closing["indent"]
+                        _require("\t" not in indent, "ambiguous Markdown fence")
+                        if len(indent) <= 3:
+                            quote_fence = None
+                            top_level_quote = False
+                continue
+            # Fenced code never continues lazily outside a quote.
+            quote_fence = None
+        previous_top_level_quote = top_level_quote
+        top_level_quote = False
         match = _FENCE.fullmatch(text)
         if state is None:
             _require("<!--" not in text, "unsupported Markdown HTML comment context")
             _require(not _RAW_HTML.match(text), "unsupported Markdown HTML block")
             if not match:
                 _require(not _CONTAINER_MERMAID.match(text), "unsupported Mermaid container")
-            if not match:
+                item = _LIST_MARKER.match(text)
+                if item is not None and (not list_indent or item.start("marker") < list_indent):
+                    # Only track possible list ownership of indented quotes.
+                    list_indent = item.end() + 1
+                top_level_quote = (quote is not None
+                                   and (not list_indent or text.index(">") < list_indent))
+                if top_level_quote:
+                    list_indent = 0
+                elif quote is None and text.startswith("#") and _BLOCK_START.match(text):
+                    list_indent = 0
+                if top_level_quote and (not previous_top_level_quote or quoted_paragraph):
+                    quoted_body = text[quote.end():]
+                    if not quoted_body.strip(" \t"):
+                        top_level_quote = False
+                        quoted_paragraph = False
+                        continue
+                    quoted = _FENCE.fullmatch(quoted_body)
+                    if not previous_top_level_quote and quoted is not None and not quoted["indent"]:
+                        marker, rest = quoted["marker"], quoted["rest"]
+                        if marker[0] != "`" or "`" not in rest:
+                            quote_fence = marker
+                            quoted_paragraph = False
+                            continue
+                    quoted_paragraph = (quoted is None and not quoted_body.startswith((" ", "\t"))
+                                        and not (_BLOCK_START.match(quoted_body) or _LIST_MARKER.match(quoted_body)
+                                                 or _THEMATIC_BREAK.fullmatch(quoted_body)
+                                                 or _SETEXT_UNDERLINE.fullmatch(quoted_body)))
                 continue
+            if not match["indent"]:
+                list_indent = 0
             indent, marker, rest = (match.group(name) for name in ("indent", "marker", "rest"))
             _require("\t" not in indent and len(indent) <= 3, "ambiguous Markdown fence")
             _require(marker[0] != "`" or "`" not in rest, "ambiguous Markdown fence")

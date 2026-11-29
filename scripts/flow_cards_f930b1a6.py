@@ -221,7 +221,28 @@ def _audit_request_fits(document, bundle):
     return True
 
 
-def main(argv=None):
+class _StandaloneArgumentParser(argparse.ArgumentParser):
+    """Check help output only for the standalone CLI."""
+
+    def print_help(self, file=None):
+        """Write help to the owned stream and detect a broken pipe."""
+        output = sys.stdout
+        if file is not None or output is None:
+            return super().print_help(file)
+        try:
+            output.write(self.format_help())
+            output.flush()
+        except OSError:
+            # Avoid a second flush when the standalone process exits.
+            try:
+                output.close()
+            except OSError:
+                pass
+            print("flow card output unavailable", file=sys.stderr)
+            self.exit(1)
+
+
+def main(argv=None, *, _owns_stdout=False):
     """Expose bounded, non-executing source/draft operations on standard input.
 
     ``drafts`` reads UTF-8 Markdown directly. ``audit``, ``preview`` and ``bind``
@@ -231,7 +252,8 @@ def main(argv=None):
     Return JSON with exit 0 on success or 2 on invalid input. Source text and
     task descriptions are never written to files or executed.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser_class = _StandaloneArgumentParser if _owns_stdout else argparse.ArgumentParser
+    parser = parser_class(description=__doc__)
     parser.add_argument("mode", choices=("drafts", "audit", "preview", "bind"))
     args = parser.parse_args(argv)
     try:
@@ -267,4 +289,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(_owns_stdout=True))

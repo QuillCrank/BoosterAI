@@ -9,6 +9,7 @@ import hashlib
 import io
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -463,6 +464,37 @@ class FlowBindBudgetTests(unittest.TestCase):
                      "error": "bound source and cards exceed compact validation request limit"}),
             )
             self.assertEqual(flow.bind_node(SYNTHETIC_DOCUMENT, drafts, "C", slices), bound)
+
+
+class FlowCardsOutputTests(unittest.TestCase):
+    def test_cli_help_reports_unavailable_stdout(self):
+        command = [sys.executable, "-I", "-S", "-B"]
+        entry = str(ROOT / "scripts/flow_cards_f930b1a6.py")
+        for flag in ("-h", "--he", "--help"):
+            for buffering in ([], ["-u"]):
+                with self.subTest(flag=flag, buffering=buffering):
+                    reader, writer = os.pipe()
+                    try:
+                        os.close(reader)
+                        result = subprocess.run(
+                            [*command, *buffering, entry, flag], cwd=ROOT, stdout=writer,
+                            stderr=subprocess.PIPE, timeout=15, check=False,
+                        )
+                    finally:
+                        os.close(writer)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stderr.splitlines(), [b"flow card output unavailable"])
+
+    def test_embedded_help_preserves_caller_stdout(self):
+        output, errors = io.StringIO(), io.StringIO()
+        with (patch.object(sys, "stdout", output), patch.object(sys, "stderr", errors),
+              patch.object(output, "flush") as flush, self.assertRaises(SystemExit) as stop):
+            flow.main(["--help"])
+        self.assertEqual(stop.exception.code, 0)
+        self.assertTrue(output.getvalue().startswith("usage:"))
+        self.assertEqual(errors.getvalue(), "")
+        self.assertFalse(output.closed)
+        flush.assert_not_called()
 
 
 if __name__ == "__main__":
