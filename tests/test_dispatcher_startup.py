@@ -240,10 +240,15 @@ class DispatcherStartupTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as workers:
             reservations = list(workers.map(self.reserve, (WORKER, WORKER)))
         self.assertCountEqual([item['status'] for item in reservations], ['RESERVED', 'RECONCILE'])
+        winner, = [item for item in reservations if item['status'] == 'RESERVED']
+        self.assertEqual(winner['recipient'], WORKER)
         after_restart = self.run_entry('hook', event=self.event(source='resume'))
         self.assertIn(DISPATCHER, after_restart['hookSpecificOutput']['additionalContext'])
-        self.assertEqual(self.reserve(WRONG_WORKER, evidence='c' * 64), {
-            **reservations[0], 'status': 'RECONCILE', 'recipient': WORKER})
+        self.assertEqual(self.reserve(WRONG_WORKER, evidence='c' * 64), {**winner, 'status': 'RECONCILE'})
+        record = self.project / '_boosterAI' / 'dispatcher.sqlite3'
+        with closing(sqlite3.connect(record.as_uri() + '?mode=ro', uri=True)) as database:
+            self.assertEqual(database.execute('SELECT report, recipient, evidence FROM orders').fetchall(),
+                             [(winner['report'], WORKER, 'a' * 64)])
 
     def test_legacy_job_reservation_is_shared_across_report_origins(self):
         self.assertEqual(self.run_entry('bind', '--thread', DISPATCHER)['status'], 'BOUND')
