@@ -102,7 +102,7 @@ class ContinuityPlanTests(unittest.TestCase):
         real_read = continuity.os.read
         with patch.object(continuity.os, "read", wraps=real_read) as default_read:
             self.assertEqual(continuity._read_hash(self.project, "a.out"), digest(content))
-        self.assertEqual([call.args[1] for call in default_read.call_args_list], [1024 * 1024] * 2)
+        self.assertEqual([call.args[1] for call in default_read.call_args_list], [5, 1])
         requests = []
 
         def extended_read(fd, size):
@@ -116,6 +116,48 @@ class ContinuityPlanTests(unittest.TestCase):
         with patch.object(continuity.os, "read", side_effect=extended_read):
             self.assertIsNone(continuity._read_hash(self.project, "a.out", max_bytes=4))
         self.assertEqual(requests, [5, 1])
+
+    def test_target_read_bounds_growth_at_the_opening_size(self):
+        """Refuse an appended target after observing its first extra byte."""
+        target = self.write("a.out", b"stable")
+        plan = {"nodes": [node("a", content=b"stable")]}
+        read = continuity.os.read
+        sizes = []
+
+        def growing_read(descriptor, size):
+            if not sizes:
+                with target.open("ab") as stream:
+                    stream.write(b"append")
+            data = read(descriptor, size)
+            sizes.append((size, len(data)))
+            return data
+
+        with patch.object(continuity.os, "read", side_effect=growing_read):
+            with self.assertRaisesRegex(ValueError, "^file changed during read: a[.]out$"):
+                continuity.evaluate(self.project, plan, observed=("a",))
+        self.assertEqual(sizes, [(7, 7)])
+        self.assertEqual(target.read_bytes(), b"stableappend")
+
+    def test_target_read_with_premature_eof_does_not_hash_a_prefix(self):
+        content = b"complete target bytes"
+        target = self.write("a.out", content)
+        plan = {"nodes": [node("a", content=content)]}
+        real_read = continuity.os.read
+
+        with patch.object(continuity.os, "read", side_effect=lambda fd, size: real_read(fd, min(size, 3))):
+            complete = continuity.evaluate(self.project, plan, observed=("a",))
+        self.assertEqual(complete["nodes"]["a"]["state"], "TARGET_MATCHED")
+
+        def premature_eof(fd, size):
+            if reads.call_count == 1:
+                return real_read(fd, min(size, 3))
+            return b""
+
+        with patch.object(continuity.os, "read", side_effect=premature_eof) as reads:
+            with self.assertRaisesRegex(ValueError, "^file changed during read: a[.]out$"):
+                continuity.evaluate(self.project, plan, observed=("a",))
+        self.assertEqual(reads.call_count, 2)
+        self.assertEqual(target.read_bytes(), content)
 
     def test_real_target_read_is_required_and_receipts_are_not_evidence(self):
         """A claimed pass cannot verify a missing or mismatched actual output file."""

@@ -160,7 +160,8 @@ def _read_hash(root, relative, *, max_bytes=None):
 
     ``root`` is a checked project directory and ``relative`` is the contained
     filename. Return the lowercase SHA-256 of its bytes, or None if it is absent
-    or exceeds the optional byte limit. Without a limit, read until EOF.
+    or exceeds the optional byte limit. Without a limit, request at most the
+    opening size plus one byte to detect growth.
     Open/read errors propagate; unsafe or observably changed files raise
     ValueError. The function opens and reads the file without writing it. Identity
     checks do not prevent hostile races, so coordinate concurrent writers.
@@ -188,22 +189,22 @@ def _read_observation(root, relative, *, max_bytes=None):
                  and _identity(opened) == _identity(before), "file changed before read: " + relative)
         digest = hashlib.sha256()
         bytes_read = 0
+        read_limit = opened.st_size if max_bytes is None else max_bytes
         while True:
-            read_size = 1024 * 1024
-            if max_bytes is not None:
-                read_size = min(read_size, max_bytes - bytes_read + 1)
+            read_size = min(1024 * 1024, read_limit - bytes_read + 1)
             chunk = os.read(descriptor, read_size)
             if not chunk:
                 break
-            if max_bytes is not None:
-                bytes_read += len(chunk)
-                if bytes_read > max_bytes:
+            bytes_read += len(chunk)
+            if bytes_read > read_limit:
+                if max_bytes is not None:
                     return None, None
+                break
             digest.update(chunk)
         after = os.fstat(descriptor)
         checked_path, still_exists = _path(root, relative)
         _require(still_exists and checked_path == path
-                 and (max_bytes is None or bytes_read == before.st_size)
+                 and bytes_read == before.st_size
                  and _identity(after) == _identity(before)
                  and _identity(path.lstat()) == _identity(before),
                  "file changed during read: " + relative)
