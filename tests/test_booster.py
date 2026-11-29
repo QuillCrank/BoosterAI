@@ -64,6 +64,21 @@ class PlanTests(unittest.TestCase):
         for field,value in [('kind','mock'),('revision','old'),('target','different')]:
             bad=copy.deepcopy(p); bad['nodes'][0]['evidence'][field]=value
             with self.assertRaises(ValueError): b.validate(bad)
+    def test_blank_dependency_id_has_a_specific_diagnostic(self):
+        """Distinguish blank dependency entries and preserve traversal order."""
+        cases = (
+            ([""], "dependency id must be nonempty"),
+            ([" \t"], "dependency id must be nonempty"),
+            (["missing", ""], "unknown dependency missing"),
+            (["", "missing"], "dependency id must be nonempty"),
+        )
+        for dependencies, expected in cases:
+            with self.subTest(dependencies=dependencies):
+                example = plan()
+                example["nodes"][0]["depends_on"] = dependencies
+                with self.assertRaisesRegex(ValueError, "^" + expected + "$"):
+                    b.validate(example)
+
     def test_cycle_and_unknown(self):
         for dependency in ['a','missing']:
             p=plan();p['nodes'][0]['depends_on']=[dependency]

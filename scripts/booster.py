@@ -108,6 +108,7 @@ def validate(plan):
                 visiting.remove(node_id)
                 done.add(node_id)
                 continue
+            require(dependency.strip(), 'dependency id must be nonempty')
             require(dependency in ids, f'unknown dependency {dependency}')
             require(dependency not in visiting, 'dependency cycle')
             if dependency not in done:
