@@ -155,11 +155,12 @@ def _identity(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_nlink)
 
 
-def _read_hash(root, relative):
+def _read_hash(root, relative, *, max_bytes=None):
     """Read and hash one actual regular file, or return None if it is absent.
 
     ``root`` is a checked project directory and ``relative`` is the contained
-    filename. Return the lowercase SHA-256 of its bytes, or None if it is absent.
+    filename. Return the lowercase SHA-256 of its bytes, or None if it is absent
+    or exceeds the optional byte limit. Without a limit, read until EOF.
     Open/read errors propagate; unsafe or observably changed files raise
     ValueError. The function opens and reads the file without writing it. Identity
     checks do not prevent hostile races, so coordinate concurrent writers.
@@ -168,6 +169,8 @@ def _read_hash(root, relative):
     if not exists:
         return None
     before = path.lstat()
+    if max_bytes is not None and before.st_size > max_bytes:
+        return None
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(path, flags)
     try:
@@ -175,14 +178,23 @@ def _read_hash(root, relative):
         _require(stat.S_ISREG(opened.st_mode) and opened.st_nlink == 1
                  and _identity(opened) == _identity(before), "file changed before read: " + relative)
         digest = hashlib.sha256()
+        bytes_read = 0
         while True:
-            chunk = os.read(descriptor, 1024 * 1024)
+            read_size = 1024 * 1024
+            if max_bytes is not None:
+                read_size = min(read_size, max_bytes - bytes_read + 1)
+            chunk = os.read(descriptor, read_size)
             if not chunk:
                 break
+            if max_bytes is not None:
+                bytes_read += len(chunk)
+                if bytes_read > max_bytes:
+                    return None
             digest.update(chunk)
         after = os.fstat(descriptor)
         checked_path, still_exists = _path(root, relative)
         _require(still_exists and checked_path == path
+                 and (max_bytes is None or bytes_read == before.st_size)
                  and _identity(after) == _identity(before)
                  and _identity(path.lstat()) == _identity(before),
                  "file changed during read: " + relative)

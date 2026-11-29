@@ -96,6 +96,27 @@ class ContinuityPlanTests(unittest.TestCase):
             node("b", inputs=("a.out",), dependencies=("a",), content=b"b"),
         ]}
 
+    def test_hash_checks_one_extra_byte_at_its_read_limit(self):
+        content = b"four"
+        self.write("a.out", content)
+        real_read = continuity.os.read
+        with patch.object(continuity.os, "read", wraps=real_read) as default_read:
+            self.assertEqual(continuity._read_hash(self.project, "a.out"), digest(content))
+        self.assertEqual([call.args[1] for call in default_read.call_args_list], [1024 * 1024] * 2)
+        requests = []
+
+        def extended_read(fd, size):
+            requests.append(size)
+            return real_read(fd, size) if len(requests) == 1 else b"\n"
+
+        self.assertEqual(continuity._read_hash(self.project, "a.out", max_bytes=4), digest(content))
+        with patch.object(continuity.os, "open") as open_file:
+            self.assertIsNone(continuity._read_hash(self.project, "a.out", max_bytes=3))
+            open_file.assert_not_called()
+        with patch.object(continuity.os, "read", side_effect=extended_read):
+            self.assertIsNone(continuity._read_hash(self.project, "a.out", max_bytes=4))
+        self.assertEqual(requests, [5, 1])
+
     def test_real_target_read_is_required_and_receipts_are_not_evidence(self):
         """A claimed pass cannot verify a missing or mismatched actual output file."""
         plan = {"nodes": [node("a", content=b"expected")]}
