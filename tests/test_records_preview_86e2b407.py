@@ -147,6 +147,31 @@ class RecordsPreviewTests(unittest.TestCase):
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
 
+    def test_empty_markers_only_start_a_list_at_a_block_boundary(self):
+        for marker in ("+", "*", "2."):
+            with self.subTest(marker=marker):
+                report = self.run_preview(
+                    f"# Todo\n## Evidence\n\n{marker}\n2. Ordered item.\n"
+                    "   ## Build\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+                report = self.run_preview(
+                    f"# Todo\n## Build\n\nLead.\n{marker}\n2. Literal.\n"
+                    "   ## Evidence\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [])
+
+    def test_reference_definition_does_not_interrupt_a_paragraph(self):
+        report = self.run_preview(
+            "# Todo\n## Build\n\nLead.\n[ref]: /target\n2. Literal.\n"
+            "   ## Evidence\n\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [])
+
     def test_declines_markup_without_claiming_it_was_reviewed(self):
         report = self.run_preview("# Todo\n<!--\n- [ ] Add menu\n- [ ] Add menu\n-->\n")
         self.assertEqual(report["status"], "UNSUPPORTED_MARKUP")

@@ -17,8 +17,10 @@ LIMIT = 8 * 1024 * 1024
 HEADING = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 LIST_ITEM = re.compile(r"^ {0,3}(?:[-+*]|([0-9]{1,9})[.)]) {1,4}(?=[^ \t])")
 PARAGRAPH_TEXT = re.compile(r"^ {0,3}\S")
+EMPTY_LIST_ITEM = re.compile(r"^ {0,3}([-+*]|[0-9]{1,9}[.)])[ \t]*$")
+REFERENCE_DEFINITION = re.compile(r"^ {0,3}\[[^]\n]+\]:")
 PARAGRAPH_BOUNDARY = re.compile(
-    r"^ {0,3}(?:>|\[[^]\n]+\]:|(?:-+|=+|([*_-])(?:[ \t]*\1){2,})[ \t]*$)"
+    r"^ {0,3}(?:>|(?:-+|=+|([*_-])(?:[ \t]*\1){2,})[ \t]*$)"
 )
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 ROW = re.compile(r"^- \[ \] [A-Za-z0-9][A-Za-z0-9 .,;:!?'/+()_-]{0,159}$")
@@ -66,8 +68,14 @@ def candidate_lines(lines):
             if item and (not paragraph or item[1] is None or int(item[1]) == 1):
                 list_indent = item.end()
                 paragraph = False
+            elif not paragraph and (empty_item := EMPTY_LIST_ITEM.fullmatch(line)):
+                # An empty item cannot interrupt a paragraph.
+                list_indent = empty_item.end(1) + 1
             else:
-                paragraph = bool(PARAGRAPH_TEXT.match(line) and not PARAGRAPH_BOUNDARY.match(line))
+                paragraph = bool(
+                    PARAGRAPH_TEXT.match(line) and not PARAGRAPH_BOUNDARY.match(line)
+                    and (paragraph or not REFERENCE_DEFINITION.match(line))
+                )
         if not sections or any(section[2] for section in sections):
             continue
         before = lines[index - 1] if index else ""
