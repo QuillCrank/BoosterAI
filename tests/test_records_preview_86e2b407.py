@@ -322,6 +322,46 @@ class RecordsPreviewTests(unittest.TestCase):
                 self.assertEqual(report["candidates"],
                                  [{"reference_line": first_row, "repeated_lines": [first_row + 1]}])
 
+    def test_quoted_reference_grammar_keeps_valid_definitions_out_of_setext_text(self):
+        definitions = (
+            ("[ref]: /target", "---"),
+            ("[ref]: /target", '"Title"', "====="),
+            ("[ref]:", "/target", "====="),
+            ("[A ref]:", "<my url>", "'Title'", "====="),
+            ("[ref]: my_(url) 'Title'", "-----"),
+            ("[ref]: /target 'a long", "title'", "====="),
+        )
+        for depth in (1, 2, 3):
+            for lines in definitions:
+                with self.subTest(depth=depth, lines=lines):
+                    quote = "\n".join("> " * depth + line for line in lines)
+                    report = self.run_preview(
+                        f"# Todo\n## Evidence\n\n{quote}\nBuild\n=====\n\n"
+                        "- [ ] Improve menu\n- [ ] Improve menu\n"
+                    )
+                    self.assertEqual(report["status"], "REVIEW_ONLY")
+                    self.assertEqual(report["candidates"], [])
+
+    def test_malformed_quoted_references_supply_visible_setext_text(self):
+        definitions = (
+            ("[ref]: /a b", "====="),
+            ("[ref]: /target 'Title' extra", "====="),
+            ("[ref]: /target", '"Title" extra', "====="),
+            ("[ref]: <my <url>>", "====="),
+        )
+        for depth in (1, 2, 3):
+            for lines in definitions:
+                with self.subTest(depth=depth, lines=lines):
+                    quote = "\n".join("> " * depth + line for line in lines)
+                    report = self.run_preview(
+                        f"# Todo\n## Evidence\n\n{quote}\nBuild\n=====\n\n"
+                        "- [ ] Improve menu\n- [ ] Improve menu\n"
+                    )
+                    first_row = len(lines) + 7
+                    self.assertEqual(report["status"], "REVIEW_ONLY")
+                    self.assertEqual(report["candidates"],
+                                     [{"reference_line": first_row, "repeated_lines": [first_row + 1]}])
+
     def test_ambiguous_quoted_list_declines_deciding_a_setext_boundary(self):
         report = self.run_preview(
             "# Todo\n## Evidence\n\n> - Quoted list item.\nBuild\n====\n\n"
