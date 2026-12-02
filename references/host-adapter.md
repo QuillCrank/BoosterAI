@@ -191,6 +191,15 @@ or active turn as applicable, and the latest `last_pool_turn` when recorded.
 Check STOP, quota, plan provenance, prerequisites, file claims and worker
 eligibility before acting.
 
+Before a report-driven handoff, register the next authorized card. Match the
+original worker report to its host receipt and saved job when it arrives.
+A report can reach a Dispatcher turn that is already active. Record the
+original receipt once and retain the pending continuation in the existing
+project record. Observe the worker's completed turn and current idle state
+before selecting its next card. If another authorized report opens the queue
+later, reconcile the saved result before reserving the deferred card. Preserve
+the original report and reconcile uncertain delivery before another send.
+
 Read the JSON status even on exit 0. `BATCH` contains one `SEND_ONCE` order
 for the selected card and a suitable idle worker. `WAIT` means the selected
 call made no reservation. Replaying a reserved event returns `RECONCILE`
