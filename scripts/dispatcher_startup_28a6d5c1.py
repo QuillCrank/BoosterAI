@@ -341,7 +341,7 @@ def startup_context(current, session):
             'Never send a worker order on startup. If this host lacks the required surface, leave startup pending.')
 
 
-def stop_continuation(project, session, event):
+def stop_continuation(project, session, event, stop_offer_scope=None):
     """Record one scoped offer for an already active Dispatcher turn."""
     turn = event.get('turn_id')
     if (event.get('stop_hook_active') is not False
@@ -361,7 +361,19 @@ def stop_continuation(project, session, event):
             return {}
         if database.execute('PRAGMA user_version').fetchone() == (1,):
             return {}
-        job = dispatcher_pool.save_stop_offer(database, schedule_event)
+        selected_job = None
+        if stop_offer_scope is not None:
+            # Only the reviewed command supplies the trial scope.
+            expected_project, owner, expected_turn, selected_job, excluded_job, revision, digest = stop_offer_scope
+            if (expected_project != project_id or expected_turn != turn or selected_job == excluded_job
+                    or not DIGEST.fullmatch(digest)
+                    or database.execute('SELECT owner FROM pool_owner').fetchone() != (owner,)
+                    or not database.execute("SELECT 1 FROM pool_jobs WHERE job = ? AND state = 'QUEUED'",
+                                            (excluded_job,)).fetchone()
+                    or dispatcher_pool.job_sources(database).get(selected_job) != {
+                        'revision': revision, 'sha256': digest}):
+                return {}
+        job = dispatcher_pool.save_stop_offer(database, schedule_event, selected_job=selected_job)
     if job is None:
         return {}
     return {
@@ -379,7 +391,7 @@ def stop_continuation(project, session, event):
     }
 
 
-def hook(raw):
+def hook(raw, stop_offer_scope=None):
     """Handle one documented SessionStart, Interrupt or project Stop event."""
     if len(raw) > EVENT_LIMIT:
         raise ValueError('oversized hook event')
@@ -396,7 +408,9 @@ def hook(raw):
     if project != Path.cwd().resolve():
         raise ValueError('hook project does not match the working directory')
     if name == 'Stop':
-        return stop_continuation(project, session, event)
+        return stop_continuation(project, session, event, stop_offer_scope)
+    if stop_offer_scope is not None:
+        return {}
     if name == 'Interrupt':
         mutate(project, 'stop', interrupting_thread=session)
     if (name != 'SessionStart' or event.get('source') not in ('startup', 'resume')
@@ -435,6 +449,10 @@ def main():
     read_only = ('hook', 'status', 'quota-check')
     for action in (*read_only, 'reserve-create', 'bind', 'reserve-order', 'stop', 'pool'):
         command = sub.add_parser(action)
+        if action == 'hook':
+            command.add_argument('--stop-offer-scope', nargs=7, action=StoreSelector,
+                                 metavar=('PROJECT', 'OWNER', 'TURN', 'JOB', 'EXCLUDED_JOB', 'REVISION', 'SHA256'),
+                                 help='use only the exact reviewed Stop offer scope')
         if action not in read_only:
             command.add_argument('--project', required=True, type=field(THREAD_ID), action=StoreSelector)
             command.add_argument('--project-root', required=True, type=Path, action=StoreSelector)
@@ -453,11 +471,11 @@ def main():
             command.add_argument('--actor', required=True, type=field(THREAD_ID), action=StoreSelector)
     args = parser.parse_args()
     try:
+        if args.repeated_selector:
+            raise ValueError('repeated dispatcher selector')
         if args.action == 'hook':
-            result = hook(sys.stdin.buffer.read(EVENT_LIMIT + 1))
+            result = hook(sys.stdin.buffer.read(EVENT_LIMIT + 1), args.stop_offer_scope)
         else:
-            if args.repeated_selector:
-                raise ValueError('repeated dispatcher selector')
             root = project_tools.repository_root(Path.cwd())
             if args.action not in read_only and (not args.project_root.is_absolute()
                     or project_tools.repository_root(args.project_root) != root):
