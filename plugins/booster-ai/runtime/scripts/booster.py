@@ -370,6 +370,14 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
             stream.write('# BoosterAI project work\n\nAlgorithm: `algorithm.md`. Functional pieces and index: `_partials/README.md`.\nKeep BoosterAI-owned evidence, handoffs and helper state here; respect the owner-selected scratch location. Existing project records and legacy partials remain authoritative in their original location.\nProject record selected at initialization: ' + (report['project_record'] or 'not selected; inspect existing records before creating another ledger') + '\n')
     return report
 
+def _schema_status_digest(path, label):
+    """Hash a schema input only after a complete read of its opening size."""
+    expected_size = path.stat().st_size
+    content = path.read_bytes()
+    require(len(content) == expected_size, f'schema {label} read length mismatch')
+    return hashlib.sha256(content).hexdigest()
+
+
 def schema_status(root):
     root = checked_root(root)
     provenance = checked(root, '_boosterAI/algorithm.provenance.json')
@@ -387,8 +395,8 @@ def schema_status(root):
     working = checked(root, '_boosterAI/algorithm.md')
     return {
         'source': data['source'],
-        'source_changed': digest(source) != recorded_sha256,
-        'working_copy_changed': digest(working) != recorded_sha256,
+        'source_changed': _schema_status_digest(source, 'source') != recorded_sha256,
+        'working_copy_changed': _schema_status_digest(working, 'working copy') != recorded_sha256,
         'acceptance_verified': False,
     }
 

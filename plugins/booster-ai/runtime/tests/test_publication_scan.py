@@ -179,6 +179,18 @@ class PublicationScanTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout)['error'], 'unsafe_path')
         self.assertEqual(alias.read_text(encoding='utf-8'), 'generic')
 
+    def test_incomplete_file_read_never_reports_no_match(self):
+        """Reject a short read even when the ordinary file metadata stays the same."""
+        original = self.file.read_bytes()
+        with self.file.open('rb') as stream:
+            read = stream.read
+            with (patch.object(Path, 'open', return_value=stream),
+                  patch.object(stream, 'read', side_effect=lambda _size: read(1)),
+                  self.assertRaises(scanner.ScanError) as caught):
+                scanner.scan_manifest(self.directory, self.manifest)
+        self.assertEqual((caught.exception.code, caught.exception.index), ('file_changed', 0))
+        self.assertEqual(self.file.read_bytes(), original)
+
     def test_access_denial_has_distinct_redacted_error(self):
         info = self.file.lstat()
         with patch.object(Path, 'open', side_effect=PermissionError('private-fixture-path')):

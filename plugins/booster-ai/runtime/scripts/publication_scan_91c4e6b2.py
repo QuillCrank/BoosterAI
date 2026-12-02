@@ -187,7 +187,8 @@ def read_checked(path, original, index):
         if len(content) > MAX_FILE_BYTES:
             raise ScanError('file_too_large', index)
         current = path.lstat()
-        if (stat.S_ISLNK(current.st_mode) or getattr(current, 'st_file_attributes', 0) & 0x400
+        if (len(content) != original.st_size
+                or stat.S_ISLNK(current.st_mode) or getattr(current, 'st_file_attributes', 0) & 0x400
                 or current.st_nlink != 1
                 or (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
                 != (original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns)):

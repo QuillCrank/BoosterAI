@@ -946,6 +946,40 @@ class SchemaStatusRootCliTests(unittest.TestCase):
                                  f'booster.py schema-status: error: {diagnostic}\n')
 
 
+class SchemaStatusReadCliTests(unittest.TestCase):
+    def test_incomplete_schema_reads_are_rejected(self):
+        root = workspace(self)
+        source = root / 'fixture-schema.md'
+        owned = root / '_boosterAI'
+        owned.mkdir()
+        working = owned / 'algorithm.md'
+        content = b'0123456789'
+        source.write_bytes(content)
+        working.write_bytes(content)
+        (owned / 'algorithm.provenance.json').write_text(json.dumps({
+            'source': source.name,
+            'source_sha256': hashlib.sha256(content[:-1]).hexdigest(),
+        }), encoding='utf-8')
+        read_bytes = Path.read_bytes
+        for label, target in (('source', source), ('working copy', working)):
+            def short_read(path):
+                value = read_bytes(path)
+                return value[:-1] if path == target else value
+
+            with (
+                self.subTest(label=label),
+                patch.object(sys, 'argv', ['booster.py', 'schema-status', '--root', str(root)]),
+                patch.object(Path, 'read_bytes', short_read),
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), {
+                    'error': f'schema {label} read length mismatch',
+                })
+                self.assertEqual(stderr.getvalue(), '')
+
+
 class CollectorTests(unittest.TestCase):
     def setUp(self):
         self.root=workspace(self)
