@@ -1,6 +1,6 @@
 """Exercise the redacted, read-only publication scanner in real Python processes."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 import json
@@ -52,6 +52,42 @@ class PublicationScanTests(unittest.TestCase):
             'status': 'ERROR', 'error': 'invalid_manifest', 'privacy_proven': False})
         self.assertNotIn(str(self.directory), result.stdout)
         self.assertEqual(self.file.read_bytes(), before)
+
+    def test_unavailable_caller_stdout_has_fixed_diagnostic(self):
+        arguments = ['--root', str(self.directory)]
+        clean = json.dumps(self.manifest).encode()
+        finding = json.dumps(dict(self.manifest, private_terms=['general'])).encode()
+        cases = ((arguments, clean), (arguments, finding), (arguments, b'{'), (['--help'], b''))
+        modes = ('closed', 'missing', 'write-failure', 'flush-failure', 'short-write')
+        for argv, raw in cases:
+            for mode in modes:
+                with (self.subTest(help=argv == ['--help'], mode=mode),
+                      StringIO() as output, StringIO() as diagnostic, ExitStack() as stack):
+                    if mode == 'closed':
+                        output.close()
+                    if mode in ('write-failure', 'flush-failure'):
+                        operation = 'write' if mode == 'write-failure' else 'flush'
+                        stack.enter_context(patch.object(output, operation, side_effect=OSError('fixture failure')))
+                    if mode == 'short-write':
+                        stack.enter_context(patch.object(output, 'write', return_value=0))
+                    stdout = None if mode == 'missing' else output
+                    stdin = stack.enter_context(patch.object(sys, 'stdin'))
+                    stdin.buffer.read.return_value = raw
+                    stack.enter_context(patch.object(sys, 'stdout', stdout))
+                    stack.enter_context(patch.object(sys, 'stderr', diagnostic))
+                    if argv == ['--help']:
+                        with self.assertRaises(SystemExit) as raised:
+                            scanner.main(argv)
+                        stdin.buffer.read.assert_not_called()
+                        if mode == 'missing':
+                            self.assertEqual(raised.exception.code, 0)
+                            self.assertIn('--root ROOT', diagnostic.getvalue())
+                            continue
+                        self.assertEqual(raised.exception.code, 2)
+                    else:
+                        self.assertEqual(scanner.main(argv), 2)
+                    self.assertEqual(diagnostic.getvalue(), 'could not write publication scan output\n')
+                    self.assertEqual(output.closed, mode == 'closed')
 
     def test_real_cli_clean_requires_manual_privacy_review(self):
         before = self.file.read_bytes()

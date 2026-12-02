@@ -271,6 +271,24 @@ class ContinuityPlanTests(unittest.TestCase):
         self.assertEqual(result["ready"], [])
         self.assertEqual(result["nodes"]["a"]["state"], "HALTED")
 
+    def test_stopped_result_detaches_retained_evidence_records(self):
+        """Retain current and historical records without sharing them with the caller."""
+        plan = {"nodes": [node("a")]}
+        self.write("a.out", b"ok")
+        observed = continuity.evaluate(self.project, plan, observed=("a",))
+        previous = observed["evidence"]
+        previous["older"] = dict(previous["a"], target="older.out")
+        original = copy.deepcopy(previous)
+
+        stopped = continuity.evaluate(self.project / "not-created", plan, previous, stopped=True)
+        retained = stopped["evidence"]
+        self.assertEqual(retained, original)
+        self.assertEqual(stopped["halt_reason"], "STOP")
+        retained["a"]["target"] = "different.out"
+        self.assertEqual(previous, original)
+        previous["older"]["target_sha256"] = digest(b"changed")
+        self.assertEqual(retained["older"], original["older"])
+
     def test_invalid_graph_conflicting_owners_and_non_file_receipts_are_rejected(self):
         """Reject missing nodes, cycles, file-owner conflicts and unsupported acceptances."""
         missing = node("a", dependencies=("missing",))

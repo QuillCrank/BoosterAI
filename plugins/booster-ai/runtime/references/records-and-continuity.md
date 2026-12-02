@@ -6,6 +6,8 @@ Before taking a dependent step or dispatching work, check the applicable current
 
 Use supported host readback to match an incoming item to its source and record its position in the recipient task. Record any active or terminal state at inspection separately from evidence of receipt, observed action and completed response.
 
+To review old repetition, run `python -I -S -B scripts/records_preview_86e2b407.py --root PROJECT`.
+
 Keep three scopes separate:
 - Private coordinator notes: commitments and personal follow-up only. Read only with the authorized owner; never copy their contents into public skills or project prompts.
 - Central shared rules: reusable project-independent conventions only, not project task histories.

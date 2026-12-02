@@ -436,7 +436,17 @@ def search(repository,query='',category=None,tag=None):
     """Read and filter an existing snapshot without creating archive storage."""
     work = storage(repository, create=False)
     active = _read_metadata_json(safe(work, 'active.json'), 'active pointer too large')
-    data=verify_snapshot(work,active_commit(active));results=[];related_by_record={}
+    try:
+        commit = active_commit(active)
+    except KeyError:
+        raise ValueError('invalid snapshot commit') from None
+    require(isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) is not None,
+            'invalid snapshot commit')
+    try:
+        data = verify_snapshot(work, commit)
+    except FileNotFoundError:
+        raise FileNotFoundError('active snapshot incomplete') from None
+    results=[];related_by_record={}
     for entry in data['entries']:
         aliases=entry.get('categoryAliases',[])
         text=' '.join([entry['name'],entry['title'],*entry['categories'],*aliases,*entry['tags']]).lower()

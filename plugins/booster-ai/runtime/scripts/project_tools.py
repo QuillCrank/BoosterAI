@@ -200,7 +200,10 @@ def log_identity(root, relative, cutoff):
     info=path.stat();content=path.read_bytes()
     rows=[json.loads(line) for line in content.decode('utf-8').splitlines() if line]
     require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'unrecognized log ownership')
-    observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
+    try:
+        observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
+    except (ValueError, TypeError):
+        raise ValueError('invalid log record timestamp') from None
     require(all(value.tzinfo is not None and value.astimezone(dt.timezone.utc)<cutoff for value in observed),'log contains a record not older than seven days')
     return {'path':relative,'sha256':hashlib.sha256(content).hexdigest(),'size':info.st_size,'mtime_ns':info.st_mtime_ns,'device':info.st_dev,'inode':info.st_ino}
 
@@ -407,8 +410,11 @@ def archive_search(repository, query='', category=None, tag=None, include_relate
     with index.open('rb') as stream:
         raw = stream.read(limit + 1)
     require(len(raw) <= limit, 'archive index too large')
-    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_index_object,
-                      parse_constant=profile.reject_non_finite_number)
+    try:
+        data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_index_object,
+                          parse_constant=profile.reject_non_finite_number)
+    except RecursionError:
+        raise ValueError('archive index JSON nesting is too deep') from None
     require(isinstance(data,dict) and isinstance(data.get('entries'),list),'invalid archive index')
     if data.get('format') in ('boosterai-index-v2','boosterai-index-v3'):profile.validate_index(data)
     else:require(data.get('format')=='boosterai-index-v1','unsupported archive index')
