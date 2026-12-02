@@ -169,6 +169,46 @@ persisted STOP after an interrupt. If the host cannot provide trusted
 lifecycle evidence or compatible routes, leave native continuation
 unverified and use only separately authorized manual operations.
 
+## Manually schedule one Dispatcher card
+
+Use `schedule-selected` for an authorized manual decision about one already
+registered, queued card. Run the following command from the project root
+using a runtime whose `pool --help` exposes `schedule-selected`.
+
+```text
+python -I -S -B "RUNTIME_ROOT/scripts/dispatcher_startup_28a6d5c1.py" pool schedule-selected --project PROJECT_ID --project-root "ABSOLUTE_ROOT" --actor DISPATCHER_THREAD_ID
+```
+
+Supply one JSON object on standard input. Take the project ID, absolute
+working root and bound Dispatcher thread ID from the authorized host. Use
+the original authenticated manual `event`, `jobs` with exactly one registered
+job ID, and the JSON boolean `fill_ready: true`. Omit `native_job` and
+`native_origin` and keep the `codex-stop:` event namespace for native offers.
+Include the source `census`, `complete: true` for a complete readback,
+`blocked_files` and `workers` keyed by the registered thread IDs. Supply
+each worker's observed state and eligible job IDs, original idle readback
+or active turn as applicable, and the latest `last_pool_turn` when recorded.
+Check STOP, quota, plan provenance, prerequisites, file claims and worker
+eligibility before acting.
+
+Read the JSON status even on exit 0. `BATCH` contains one `SEND_ONCE` order
+for the selected card and a suitable idle worker. `WAIT` means the selected
+call made no reservation. Replaying a reserved event returns `RECONCILE`
+with the `jobs` originally reserved for that event. An inadmissible request
+can return bare `RECONCILE`. A schema change from selected scheduling or
+historical protection rolls back the whole transaction and returns
+`RECONCILE`. Preserve STOP and reconcile the original state before acting.
+
+After `BATCH`, run `pool inspect` with the same root and project. In the
+persisted `SEND` row, match `token` to the returned `reservation` and compare
+the job, worker, card and saved `source` when present. Check the returned
+marker and current authority before one supported send. Verify transport,
+receipt, recipient turn and first action separately.
+
+Use ordinary `pool schedule` for normal queue order and capacity or creation
+decisions. Keep trusted native continuation on its separately authorized
+Stop-offer procedure.
+
 ## Accept a native adapter only on observed effects
 
 On a selected host exposing a supported native interface, bind the actual

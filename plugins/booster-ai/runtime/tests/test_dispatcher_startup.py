@@ -509,6 +509,47 @@ class DispatcherStartupTests(unittest.TestCase):
         self.assertEqual(self.pool('schedule', event=expected, native_job='first'), {'status': 'STOPPED'})
         self.assertEqual(fingerprint(), stopped)
 
+    def test_native_stop_scopes_offer_without_fallback_or_replay(self):
+        protected, approved = 'a-protected', 'b-approved'
+        source = self.plan_independent_pool_jobs([WORKER], (protected, approved))
+        record = self.project / '_boosterAI/dispatcher.sqlite3'
+        event = self.native_stop_event()
+        scope = ('--stop-offer-scope', PROJECT, HOST, TURN, approved, protected, source['revision'])
+        queued = self.pool('inspect')['jobs']
+        self.assertEqual([(job['job'], job['state']) for job in queued],
+                         [(protected, 'QUEUED'), (approved, 'QUEUED')])
+
+        opening = record.read_bytes()
+        self.assertEqual(self.run_entry('hook', *scope, '0' * 64, event=event), {})
+        self.assertEqual(record.read_bytes(), opening)
+
+        result = self.run_entry('hook', *scope, source['sha256'], event=event)
+        self.assertEqual(result.get('decision'), 'block')
+        self.assertIn(f'native_job {approved} exactly once', result['reason'])
+
+        def offer(turn, job):
+            return {'event': f'codex-stop:{DISPATCHER}:{turn}', 'job': job,
+                    'hook_run': None, 'readback': None}
+
+        selected_offer = offer(TURN, approved)
+        inspected = self.pool('inspect')
+        self.assertEqual(inspected['native_stop_offers'], [selected_offer])
+        self.assertEqual(inspected['jobs'], queued)
+
+        saved = record.read_bytes()
+        self.assertEqual(self.run_entry('hook', *scope, source['sha256'], event=event), {})
+        self.assertEqual(record.read_bytes(), saved)
+
+        next_turn = '10000000-0000-4000-8000-000000000007'
+        result = self.run_entry('hook', event=self.native_stop_event(next_turn))
+        self.assertEqual(result.get('decision'), 'block')
+        self.assertIn(f'native_job {protected} exactly once', result['reason'])
+        inspected = self.pool('inspect')
+        self.assertEqual(inspected['native_stop_offers'], [selected_offer, offer(next_turn, protected)])
+        self.assertEqual(inspected['jobs'], queued)
+        with closing(sqlite3.connect(record.as_uri() + '?mode=ro', uri=True)) as database:
+            self.assertEqual(database.execute('SELECT event, job FROM pool_events').fetchall(), [])
+
     def test_native_stop_reconciles_one_job_and_next_turn_can_select_another(self):
         self.plan_independent_pool_jobs([WORKER, WRONG_WORKER])
         record = self.project / '_boosterAI' / 'dispatcher.sqlite3'

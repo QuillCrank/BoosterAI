@@ -336,7 +336,7 @@ def stop_event_id(dispatcher, turn):
     return f'codex-stop:{identity(dispatcher, THREAD)}:{identity(turn, THREAD)}'
 
 
-def stop_ready_job(database):
+def stop_ready_job(database, *, selected_job=None):
     """Find a source-bound queued job for which a registered worker could be available."""
     worker = database.execute(
         'SELECT 1 FROM pool_workers AS w WHERE stopped = 0 AND NOT EXISTS ('
@@ -346,7 +346,8 @@ def stop_ready_job(database):
         return None
     sources = job_sources(database)
     return next((identity(job) for job, _, state, _ in ready_cards(database, {'blocked_files': []})
-                 if state == 'QUEUED' and job in sources), None)
+                 if state == 'QUEUED' and job in sources
+                 and (selected_job is None or job == selected_job)), None)
 
 
 def stop_offer(database, event):
@@ -357,12 +358,12 @@ def stop_offer(database, event):
                             (event,)).fetchone()
 
 
-def save_stop_offer(database, event):
+def save_stop_offer(database, event, *, selected_job=None):
     """Bind the first offer even if the host later waits or transport never starts."""
     if stop_offer(database, event) is not None or database.execute(
             'SELECT 1 FROM pool_events WHERE event = ?', (event,)).fetchone():
         return None
-    job = stop_ready_job(database)
+    job = stop_ready_job(database, selected_job=selected_job)
     if job is None:
         return None
     if database.execute('PRAGMA user_version').fetchone()[0] < NATIVE_STOP_OFFER_SCHEMA:
