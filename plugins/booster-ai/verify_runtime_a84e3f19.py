@@ -114,6 +114,8 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
         raise ValueError("runtime directory is unavailable")
     manifest_path = root / "manifest.json"
     raw, manifest_info = _read_manifest(manifest_path)
+    if len(raw) != manifest_info.st_size:
+        raise ValueError("manifest changed during verification")
     manifest_sha256 = hashlib.sha256(raw).hexdigest()
     if expected_manifest_sha256 is not None:
         if not isinstance(expected_manifest_sha256, str) or not _DIGEST.fullmatch(expected_manifest_sha256):

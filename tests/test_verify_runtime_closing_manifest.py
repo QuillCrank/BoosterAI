@@ -6,6 +6,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import runpy
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +71,38 @@ class VerifyRuntimeClosingManifestTests(unittest.TestCase):
             "checkout_mismatches": ["a.py", "z.py"],
             "checkout_comparison_complete": True,
         }))
+
+    def test_opening_manifest_size_must_match_read_bytes(self):
+        real_lstat = Path.lstat
+        for offset in (-1, 1):
+            with self.subTest(offset=offset):
+                manifest_stats = 0
+
+                def observed_lstat(path, *args, **kwargs):
+                    nonlocal manifest_stats
+                    info = real_lstat(path, *args, **kwargs)
+                    if path != self.manifest_path:
+                        return info
+                    manifest_stats += 1
+                    if manifest_stats != 1:
+                        return info
+                    return SimpleNamespace(
+                        st_mode=info.st_mode,
+                        st_size=info.st_size + offset,
+                        st_dev=info.st_dev,
+                        st_ino=info.st_ino,
+                        st_mtime_ns=info.st_mtime_ns,
+                        st_file_attributes=getattr(info, "st_file_attributes", 0),
+                    )
+
+                with patch.object(Path, "lstat", observed_lstat):
+                    result = self.run_cli(self.matching_checkout)
+                self.assertEqual(result, (1, {
+                    "status": "INVALID",
+                    "error": "manifest changed during verification",
+                }))
+                self.assertEqual(manifest_stats, 1)
+                self.assertEqual(self.manifest_path.read_bytes(), self.manifest)
 
     def test_changed_or_missing_closing_manifest_refuses_both_results(self):
         real_open = Path.open

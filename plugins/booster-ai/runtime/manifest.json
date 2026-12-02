@@ -89,5 +89,5 @@
     "tests/test_task_cards.py": "84fba06095e240aba798c239b59ecc67af4e0dee3e3efdddb421c7c03f7944ac"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "38150d83b4131a5bdc1d950ec0984d59689071f2"
+  "source_commit": "8535c1514387dac6dff8fa8a98bed348456701ea"
 }
