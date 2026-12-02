@@ -67,7 +67,7 @@
     "tests/repo_temp.py": "0a833bf4e272544808f8525795322831c21ed5d5e86ec59614e232fdbdbe59a0",
     "tests/test_archive_profile.py": "ca2243e465fbaecfef40c2f3a7581cb55251f7cc9e22f3112bc046db5293becd",
     "tests/test_archive_release_search_admission_a4be31d7.py": "e823d25b26e99b2121befc46ec5f067703ca1a6e0a71d4467f58e7c2d9fb613f",
-    "tests/test_archive_sync.py": "e2813aa78b59c7efa97661c580d239b0ed396d95fbd2bd4e614da6ba0f9bef86",
+    "tests/test_archive_sync.py": "162f83cf5b0f251b8ac0b00d177dc8c5960b7d3ca5994b9ee05f69e8603cf93b",
     "tests/test_booster.py": "ca72512b054b45a3197b2db01c9180f09af936358517bad6165f696b1cf7b8d7",
     "tests/test_claim_guard.py": "3b645285f151c872f910dbb4ab035bc48e8815b60fc66fb081a8f422fa899832",
     "tests/test_codex_banked_reset_741c9e25.py": "4f52b9f0fd8ebda37cf31298ef75917ee5fa4b799b05c08738988e492e775770",
@@ -89,5 +89,5 @@
     "tests/test_task_cards.py": "84fba06095e240aba798c239b59ecc67af4e0dee3e3efdddb421c7c03f7944ac"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "097e967ba62dacdfcd090c20bae6518cb596060e"
+  "source_commit": "38150d83b4131a5bdc1d950ec0984d59689071f2"
 }

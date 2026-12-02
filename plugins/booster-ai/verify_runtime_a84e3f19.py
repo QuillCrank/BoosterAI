@@ -26,8 +26,8 @@ class CheckoutMismatchError(ValueError):
     """Carry all observed checkout differences while preserving the first error.
 
     The names are relative manifest paths in deterministic order. This error is
-    raised only after every declared checkout source was read successfully; a
-    filesystem failure instead propagates without a completeness claim.
+    raised only after every declared checkout source was read successfully and
+    the closing manifest matches the opening snapshot.
     """
 
     def __init__(self, names):
@@ -86,6 +86,20 @@ def _file_digest(root, relative):
     return hashlib.sha256(content).hexdigest()
 
 
+def _read_manifest(manifest_path):
+    """Read bounded manifest bytes and their observed file metadata."""
+    manifest_info = _regular(manifest_path)
+    if not stat.S_ISREG(manifest_info.st_mode):
+        raise ValueError("manifest is not a regular file")
+    if manifest_info.st_size > _MANIFEST_LIMIT:
+        raise ValueError("manifest exceeds the size limit")
+    with manifest_path.open("rb") as stream:
+        raw = stream.read(_MANIFEST_LIMIT + 1)
+    if len(raw) > _MANIFEST_LIMIT:
+        raise ValueError("manifest exceeds the size limit")
+    return raw, manifest_info
+
+
 def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, checkout_root=None):
     """Check a bounded manifest and every declared runtime file without writes.
 
@@ -99,15 +113,7 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
     if not stat.S_ISDIR(_regular(root).st_mode):
         raise ValueError("runtime directory is unavailable")
     manifest_path = root / "manifest.json"
-    manifest_info = _regular(manifest_path)
-    if not stat.S_ISREG(manifest_info.st_mode):
-        raise ValueError("manifest is not a regular file")
-    if manifest_info.st_size > _MANIFEST_LIMIT:
-        raise ValueError("manifest exceeds the size limit")
-    with manifest_path.open("rb") as stream:
-        raw = stream.read(_MANIFEST_LIMIT + 1)
-    if len(raw) > _MANIFEST_LIMIT:
-        raise ValueError("manifest exceeds the size limit")
+    raw, manifest_info = _read_manifest(manifest_path)
     manifest_sha256 = hashlib.sha256(raw).hexdigest()
     if expected_manifest_sha256 is not None:
         if not isinstance(expected_manifest_sha256, str) or not _DIGEST.fullmatch(expected_manifest_sha256):
@@ -185,15 +191,27 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
         source_match = True
 
     checkout_match = None
+    checkout_mismatches = []
     if checkout_root is not None:
-        checkout_mismatches = []
         for name in sorted(files):
             if name not in {"AGENTS.md", "README.md"}:
                 if _file_digest(checkout_root, name) != files[name]:
                     checkout_mismatches.append(name)
-        if checkout_mismatches:
-            raise CheckoutMismatchError(checkout_mismatches)
         checkout_match = True
+
+    try:
+        closing_raw, closing_info = _read_manifest(manifest_path)
+    except (FileNotFoundError, ValueError):
+        raise ValueError("manifest changed during verification") from None
+    if (
+        closing_raw != raw
+        or len(closing_raw) != closing_info.st_size
+        or not os.path.samestat(manifest_info, closing_info)
+        or closing_info.st_mtime_ns != manifest_info.st_mtime_ns
+    ):
+        raise ValueError("manifest changed during verification")
+    if checkout_mismatches:
+        raise CheckoutMismatchError(checkout_mismatches)
 
     return {
         "status": "VERIFIED",

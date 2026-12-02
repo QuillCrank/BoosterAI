@@ -1,0 +1,102 @@
+"""Exercise manifest stability through the plugin verifier's CLI entry."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha256
+from io import BytesIO, StringIO
+import json
+from pathlib import Path
+import runpy
+import unittest
+from unittest.mock import patch
+
+from repo_temp import ROOT, workspace
+
+
+VERIFIER = Path("plugins/booster-ai/verify_runtime_a84e3f19.py")
+SOURCE_COMMIT = "1" * 40
+
+
+class VerifyRuntimeClosingManifestTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = workspace(self)
+        self.verifier = self.directory / VERIFIER.name
+        self.verifier.write_bytes((ROOT / VERIFIER).read_bytes())
+        runtime = self.directory / "runtime"
+        runtime.mkdir()
+        self.manifest_path = runtime / "manifest.json"
+        self.matching_checkout = self.directory / "matching"
+        self.mismatching_checkout = self.directory / "mismatching"
+        self.matching_checkout.mkdir()
+        self.mismatching_checkout.mkdir()
+        files = {}
+        for name in ("z.py", "a.py"):
+            content = b"# Reviewed runtime fixture\n"
+            files[name] = sha256(content).hexdigest()
+            (runtime / name).write_bytes(content)
+            (self.matching_checkout / name).write_bytes(content)
+            (self.mismatching_checkout / name).write_bytes(b"# Ordinary checkout difference\n")
+        self.manifest = json.dumps({
+            "format": "boosterai-plugin-runtime-v1",
+            "files": files,
+            "source_commit": SOURCE_COMMIT,
+        }).encode("utf-8")
+        self.manifest_path.write_bytes(self.manifest)
+        self.pin = sha256(self.manifest).hexdigest()
+        self.main = runpy.run_path(str(self.verifier))["main"]
+
+    def run_cli(self, checkout):
+        output, errors = StringIO(), StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            status = self.main([
+                "--expected-manifest-sha256", self.pin,
+                "--checkout-root", str(checkout),
+            ])
+        self.assertEqual(errors.getvalue(), "")
+        return status, json.loads(output.getvalue())
+
+    def test_stable_manifest_preserves_success_and_ordered_mismatch(self):
+        self.assertEqual(self.run_cli(self.matching_checkout), (0, {
+            "status": "VERIFIED",
+            "manifest_sha256": self.pin,
+            "source_commit": SOURCE_COMMIT,
+            "expected_manifest_match": True,
+            "file_count": 2,
+            "source_match": None,
+            "checkout_match": True,
+        }))
+        self.assertEqual(self.run_cli(self.mismatching_checkout), (1, {
+            "status": "INVALID",
+            "error": "checkout source differs: a.py",
+            "checkout_mismatches": ["a.py", "z.py"],
+            "checkout_comparison_complete": True,
+        }))
+
+    def test_changed_or_missing_closing_manifest_refuses_both_results(self):
+        real_open = Path.open
+        for evidence in ("changed", "missing"):
+            for checkout in (self.matching_checkout, self.mismatching_checkout):
+                with self.subTest(evidence=evidence, checkout=checkout.name):
+                    manifest_reads = 0
+
+                    def observed_open(path, *args, **kwargs):
+                        nonlocal manifest_reads
+                        if path == self.manifest_path:
+                            manifest_reads += 1
+                            if manifest_reads == 2:
+                                if evidence == "missing":
+                                    raise FileNotFoundError("controlled closing manifest read")
+                                return BytesIO(self.manifest.replace(b"1" * 40, b"2" * 40))
+                        return real_open(path, *args, **kwargs)
+
+                    with patch.object(Path, "open", observed_open):
+                        result = self.run_cli(checkout)
+                    self.assertEqual(result, (1, {
+                        "status": "INVALID",
+                        "error": "manifest changed during verification",
+                    }))
+                    self.assertEqual(manifest_reads, 2)
+                    self.assertEqual(self.manifest_path.read_bytes(), self.manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()

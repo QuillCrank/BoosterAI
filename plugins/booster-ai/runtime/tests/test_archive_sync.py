@@ -149,8 +149,12 @@ class ArchiveSyncTests(unittest.TestCase):
         self.assertEqual(s.rollback(self.root,first)['status'],'ROLLED_BACK')
     def prepare_two_snapshots(self):
         """Create two real local snapshots and return their current pointer bytes."""
-        first=self.commit;s.sync(self.root,fetch=self.fetch,now=self.now)
-        self.commit='b'*40;s.sync(self.root,force=True,fetch=self.fetch,now=self.now)
+        first = self.commit
+        result = s.sync(self.root, fetch=self.fetch, now=self.now)
+        self.assertEqual(result['status'], 'UPDATED', f'first snapshot seed failed: {result}')
+        self.commit = 'b' * 40
+        result = s.sync(self.root, force=True, fetch=self.fetch, now=self.now)
+        self.assertEqual(result['status'], 'UPDATED', f'second snapshot seed failed: {result}')
         work=s.storage(self.root)
         return work,first,(work/'active.json').read_bytes(),(work/'previous.json').read_bytes()
     def test_sync_active_replace_failure_preserves_both_pointers(self):
