@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -643,6 +644,62 @@ class TaskCardStdinTests(unittest.TestCase):
         self.assertEqual(self._call_with_character_limit("generate", data, characters - 1),
                          (2, {"valid": False, "error":
                               "source and bundle exceed compact validation request limit"}))
+
+
+    def _assert_incomplete_borrowed_output(self, invoke):
+        """Check the failure, accepted prefix and lifetime on the supplied entry."""
+        source = source_graph()
+        bundle = cards.generate_cards(source)
+        requests = (
+            ("--help", b""),
+            ("generate", json.dumps(source).encode("utf-8")),
+            ("validate", json.dumps({"source": source, "bundle": bundle}).encode("utf-8")),
+            ("validate", b"\xff"),
+        )
+        for mode, payload in requests:
+            for short in (False, True):
+                with self.subTest(mode=mode, invalid=payload == b"\xff", short=short):
+                    raw, output, errors = io.BytesIO(payload), io.StringIO(), io.StringIO()
+                    original_write = output.write
+
+                    def write_prefix(text):
+                        return original_write(text[:-1] if short else "")
+
+                    self.assertIsNot(output, sys.__stdout__)
+                    with (patch.object(sys, "stdin", SimpleNamespace(buffer=raw)),
+                          patch.object(sys, "stdout", output),
+                          patch.object(sys, "stderr", errors),
+                          patch.object(output, "write", side_effect=write_prefix) as write,
+                          patch.object(output, "flush", wraps=output.flush) as flush):
+                        try:
+                            result = invoke(mode)
+                        except SystemExit as stop:
+                            result = stop.code
+
+                    self.assertEqual(result, 1)
+                    self.assertFalse(raw.closed)
+                    self.assertFalse(output.closed)
+                    self.assertFalse(errors.closed)
+                    write.assert_called_once()
+                    flush.assert_not_called()
+                    rendered = write.call_args.args[0]
+                    self.assertGreater(len(rendered), 1)
+                    self.assertEqual(output.getvalue(), rendered[:-1] if short else "")
+                    self.assertEqual(errors.getvalue(), "task card output unavailable\n")
+
+    def test_imported_main_rejects_incomplete_borrowed_output(self):
+        """Check output from the imported entry with caller-owned streams."""
+        self._assert_incomplete_borrowed_output(lambda mode: cards.main([mode]))
+
+    def test_runpy_entry_rejects_incomplete_borrowed_output(self):
+        """Running as main leaves an injected caller's stdout open."""
+        script = str(ROOT / "scripts/task_cards_a61e2c97.py")
+
+        def invoke(mode):
+            with patch.object(sys, "argv", [script, mode]):
+                runpy.run_path(script, run_name="__main__")
+
+        self._assert_incomplete_borrowed_output(invoke)
 
 
 if __name__ == "__main__":
