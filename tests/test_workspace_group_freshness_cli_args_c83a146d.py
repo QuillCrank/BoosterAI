@@ -22,12 +22,71 @@ class FreshnessCliArgumentTest(unittest.TestCase):
             patch.object(FRESHNESS, 'check_freshness',
                          side_effect=AssertionError('unexpected freshness comparison')) as check,
             redirect_stdout(io.StringIO()) as stdout,
+            patch.object(stdout, 'flush') as flush,
             redirect_stderr(io.StringIO()) as stderr,
             self.assertRaises(SystemExit) as exit_info,
         ):
             FRESHNESS.main(argv)
         check.assert_not_called()
+        flush.assert_not_called()
+        self.assertFalse(stdout.closed)
         return exit_info.exception.code, stdout.getvalue(), stderr.getvalue()
+
+    def test_standalone_detects_incomplete_output_without_retry_or_close(self):
+        """Check result and help delivery with controlled borrowed streams."""
+        class BorrowedOutput(io.StringIO):
+            def __init__(self, mode):
+                super().__init__()
+                self.mode = mode
+                self.writes = []
+                self.flushes = 0
+
+            def write(self, text):
+                self.writes.append(text)
+                if self.mode == 'write_failure':
+                    raise OSError('controlled write failure')
+                if self.mode == 'zero':
+                    return 0
+                if self.mode == 'short':
+                    text = text[:-1]
+                return super().write(text)
+
+            def flush(self):
+                self.flushes += 1
+                if self.mode == 'flush_failure':
+                    raise ValueError('controlled flush failure')
+
+        diagnostic = '{"status": "ERROR", "error": "output_unavailable"}\n'
+        report = {'status': 'STALE'}
+        result_args = ['--root', '.', '--path', 'sample.txt', '--require-current']
+        for argv in (['--help'], result_args):
+            for mode in ('zero', 'short', 'write_failure', 'flush_failure'):
+                with self.subTest(help=argv == ['--help'], mode=mode):
+                    stdout, stderr = BorrowedOutput(mode), io.StringIO()
+                    with (
+                        patch.object(FRESHNESS, '__name__', '__main__'),
+                        patch.object(FRESHNESS, 'check_freshness', return_value=report) as check,
+                        redirect_stdout(stdout), redirect_stderr(stderr),
+                        patch.object(stderr, 'write', wraps=stderr.write) as write_error,
+                    ):
+                        if argv == ['--help']:
+                            with self.assertRaises(SystemExit) as exit_info:
+                                FRESHNESS.main(argv)
+                            self.assertEqual(exit_info.exception.code, 1)
+                            check.assert_not_called()
+                        else:
+                            self.assertEqual(FRESHNESS.main(argv), 1)
+                            check.assert_called_once_with('.', 'sample.txt')
+                    self.assertEqual(len(stdout.writes), 1)
+                    offered = stdout.writes[0]
+                    self.assertTrue(offered.endswith('\n'))
+                    stored = {'short': offered[:-1], 'flush_failure': offered}.get(mode, '')
+                    self.assertEqual(stdout.getvalue(), stored)
+                    self.assertEqual(stdout.flushes, int(mode == 'flush_failure'))
+                    self.assertFalse(stdout.closed)
+                    write_error.assert_called_once_with(diagnostic)
+                    self.assertEqual(stderr.getvalue(), diagnostic)
+
 
     def test_unknown_arguments_are_not_echoed(self):
         unknown = '--fictional-option'
@@ -94,10 +153,13 @@ class FreshnessCliArgumentTest(unittest.TestCase):
         with (
             patch.object(FRESHNESS, 'check_freshness', return_value=report, side_effect=error) as check,
             redirect_stdout(io.StringIO()) as stdout,
+            patch.object(stdout, 'flush') as flush,
             redirect_stderr(io.StringIO()) as stderr,
         ):
             code = FRESHNESS.main(argv)
         check.assert_called_once_with(root, *paths)
+        flush.assert_not_called()
+        self.assertFalse(stdout.closed)
         self.assertEqual(stderr.getvalue(), '')
         return code, stdout.getvalue()
 
