@@ -178,14 +178,17 @@ def read_checked(path, original, index):
     bytes remain untouched; permission denials have a distinct non-sensitive code.
     """
     try:
-        with path.open('rb') as stream:
+        with path.open('rb', buffering=0) as stream:
             opened = os.fstat(stream.fileno())
             if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                     or (opened.st_dev, opened.st_ino) != (original.st_dev, original.st_ino)):
                 raise ScanError('file_changed', index)
-            content = stream.read(MAX_FILE_BYTES + 1)
-        if len(content) > MAX_FILE_BYTES:
-            raise ScanError('file_too_large', index)
+            content = stream.read(min(opened.st_size, MAX_FILE_BYTES) + 1)
+            # Preserve the size-limit diagnostic when growth crosses the absolute limit.
+            if (len(content) > MAX_FILE_BYTES
+                    or (len(content) > opened.st_size
+                        and os.fstat(stream.fileno()).st_size > MAX_FILE_BYTES)):
+                raise ScanError('file_too_large', index)
         current = path.lstat()
         if (len(content) != original.st_size
                 or stat.S_ISLNK(current.st_mode) or getattr(current, 'st_file_attributes', 0) & 0x400
