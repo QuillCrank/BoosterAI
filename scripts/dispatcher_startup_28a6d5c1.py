@@ -233,9 +233,14 @@ def manage_pool(project, values, raw):
         if (values.operation not in ('inspect', 'observe', 'close-unstarted', 'report')
                 and (stopped or harness_stopped(project))):
             return {'status': 'STOPPED'}
+        selected = values.operation == 'schedule-selected'
+        opening_version = database.execute('PRAGMA user_version').fetchone() if selected else None
         result = dispatcher_pool.run(database, thread, values.actor, values.operation, request)
         if values.operation not in ('inspect', 'protect-history'):
             dispatcher_pool.protect_historical_holds(database)
+        if selected and database.execute('PRAGMA user_version').fetchone() != opening_version:
+            # Raise inside the transaction so reservations and migrations roll back together.
+            raise ValueError('selected scheduling cannot change the Dispatcher schema')
         return result
 
 

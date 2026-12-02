@@ -16,7 +16,8 @@ STOP_HOOK_RUN = re.compile(r'stop:(?:0|[1-9][0-9]{0,18}):(?=\S)[^\x00-\x1f\x7f-\
 STOP_HOOK_DEFINITION = re.compile(r'sha256:[0-9a-f]{64}')
 STOP_OCCURRENCE_PREFIX = 'codex-stop-occurrence:'
 UTC = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z', re.ASCII)
-OPERATIONS = ('plan', 'inspect', 'protect-history', 'schedule', 'claim-create', 'observe', 'close-unstarted',
+OPERATIONS = ('plan', 'inspect', 'protect-history', 'schedule', 'schedule-selected',
+              'claim-create', 'observe', 'close-unstarted',
               'report', 'accept', 'accept-repair', 'accept-no-effect', 'reconcile-review', 'reconcile-trigger',
               'reconcile-start', 'record-stop-origin')
 REVIEW_SCHEMA = 4
@@ -491,7 +492,8 @@ def terminal_sources(database, event):
         if json.loads(raw).get('no_effect', {}).get('readback') == event]
 
 
-def reserve_next(database, request, event, *, additional=False, native_job=None):
+def reserve_next(database, request, event, *, additional=False, native_job=None,
+                 selected_job=None):
     """Find and reserve the next eligible order using the existing scheduling rules."""
     capacity = database.execute(
         "SELECT job FROM pool_jobs WHERE state IN ('CAPACITY', 'CREATE')").fetchone()
@@ -500,20 +502,22 @@ def reserve_next(database, request, event, *, additional=False, native_job=None)
     worker = None
     history = pool_turn_history(database)
     for job, card, state, token in ready_cards(database, request):
+        if selected_job is not None and (job != selected_job or state != 'QUEUED'):
+            continue
         if native_job is not None and (job != native_job or state != 'QUEUED'):
             continue
         idle, unknown = candidates(database, request, job, history)
         if idle:
             worker = idle[0]
             break
-        if native_job is not None or state == 'CAPACITY':
+        if selected_job is not None or native_job is not None or state == 'CAPACITY':
             continue
         if growth is None and not unknown and not capacity:
             growth = job, card
         if held is None:
             held = job
     else:
-        if native_job is not None:
+        if selected_job is not None or native_job is not None:
             return {'status': 'WAIT'}
         if growth is None:
             pending = database.execute(
@@ -541,7 +545,7 @@ def reserve_next(database, request, event, *, additional=False, native_job=None)
     return {'status': 'CAPACITY', **order}
 
 
-def schedule(database, request, dispatcher):
+def schedule(database, request, dispatcher, *, selected_job=None):
     """Reserve once per event or fill the eligible idle workers on one authenticated census."""
     event = identity(request['event'])
     fill_ready = request.get('fill_ready', False)
@@ -571,7 +575,7 @@ def schedule(database, request, dispatcher):
         if (offered is None or offered[0] != native_job or offered[2] is None
                 or offered[2] != identity(request['native_origin'])):
             return {'status': 'RECONCILE'}
-    order = reserve_next(database, request, event, native_job=native_job)
+    order = reserve_next(database, request, event, native_job=native_job, selected_job=selected_job)
     if order['status'] not in ('SEND_ONCE', 'CAPACITY'):
         return order
     if sources:
@@ -580,7 +584,7 @@ def schedule(database, request, dispatcher):
         return order
     orders = [order]
     while order['status'] == 'SEND_ONCE':
-        order = reserve_next(database, request, event, additional=True)
+        order = reserve_next(database, request, event, additional=True, selected_job=selected_job)
         if order['status'] in ('SEND_ONCE', 'CAPACITY'):
             orders.append(order)
     return {'status': 'BATCH', 'orders': orders}
@@ -1392,9 +1396,15 @@ def run(database, dispatcher, actor, operation, request):
     if operation == 'plan':
         require(actor == owner)
         return save_plan(database, actor, dispatcher, request)
-    if operation == 'schedule':
+    if operation in ('schedule', 'schedule-selected'):
         require(actor == dispatcher)
-        return schedule(database, request, dispatcher)
+        selected_job = None
+        if operation == 'schedule-selected':
+            jobs = request.get('jobs')
+            require(request.get('fill_ready') is True and isinstance(jobs, list) and len(jobs) == 1)
+            selected_job = identity(jobs[0])
+            require(database.execute('SELECT 1 FROM pool_jobs WHERE job = ?', (selected_job,)).fetchone())
+        return schedule(database, request, dispatcher, selected_job=selected_job)
     owner_operations = ('accept', 'accept-repair', 'accept-no-effect', 'close-unstarted', 'reconcile-review',
                         'reconcile-trigger', 'reconcile-start')
     require(actor == (owner if operation in owner_operations else dispatcher) or

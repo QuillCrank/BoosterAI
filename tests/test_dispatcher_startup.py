@@ -638,6 +638,126 @@ class DispatcherStartupTests(unittest.TestCase):
                          {'status': 'RECONCILE', 'jobs': ['a-idle', 'b-grow']})
         self.assertEqual(record.read_bytes(), original)
 
+    def plan_schema_eight_pool(self, workers, jobs):
+        self.assertEqual(self.run_entry('bind', '--thread', DISPATCHER)['status'], 'BOUND')
+        self.assertEqual(self.reserve(job='fixture-legacy-order')['status'], 'RESERVED')
+        source = self.plan_pool_jobs(
+            workers, [(job, []) for job in jobs], 'schema-eight-selected',
+            legacy_readback='fixture-legacy-readback',
+            legacy_orders=[{'job': 'fixture-legacy-order', 'sender': HOST, 'turn': TURN}])
+        record = self.project / '_boosterAI/dispatcher.sqlite3'
+        with closing(sqlite3.connect(record.as_uri() + '?mode=ro', uri=True)) as database:
+            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (8,))
+        return record, source
+
+    def test_pool_schedule_selected_reserves_one_job_per_event_without_migration(self):
+        third = '10000000-0000-4000-8000-000000000007'
+        pairs = [('b-read', WORKER), ('c-inspect', WRONG_WORKER), ('d-observe', third)]
+        jobs = [job for job, _ in pairs]
+        record, source = self.plan_schema_eight_pool(
+            [worker for _, worker in pairs], ['a-unselected', *jobs])
+        workers = {worker: {'state': 'idle', 'eligible': [job], 'readback': f'idle-{job}'}
+                   for job, worker in pairs}
+        request = {'event': 'selected-b-read', 'census': 'fixture-census', 'complete': True,
+                   'blocked_files': [], 'fill_ready': True, 'jobs': [jobs[0]], 'workers': workers}
+        before = self.pool('inspect')['jobs'][0]
+        opening = record.read_bytes()
+        self.assertEqual(self.pool('schedule-selected', **dict(request, jobs=jobs)),
+                         {'status': 'RECONCILE'})
+        self.assertEqual(record.read_bytes(), opening)
+        for invalid in ([], ['unregistered']):
+            with self.subTest(jobs=invalid):
+                self.assertEqual(self.pool('schedule-selected', **dict(request, jobs=invalid)),
+                                 {'status': 'RECONCILE'})
+                self.assertEqual(record.read_bytes(), opening)
+        unmatched = {worker: dict(entry, eligible=[]) for worker, entry in workers.items()}
+        self.assertEqual(self.pool('schedule-selected', **dict(request, workers=unmatched)),
+                         {'status': 'WAIT'})
+        self.assertEqual(self.pool('schedule-selected', HOST, **request), {'status': 'RECONCILE'})
+        harness = record.with_name('harness-state.json')
+        harness.write_text(json.dumps({'format': 'boosterai-harness-v1', 'stopped': True, 'tasks': {}}),
+                           encoding='utf-8')
+        try:
+            self.assertEqual(self.pool('schedule-selected', **request), {'status': 'STOPPED'})
+        finally:
+            harness.unlink()
+        self.assertEqual(record.read_bytes(), opening)
+
+        for job, worker in pairs:
+            with self.subTest(job=job):
+                request = dict(request, event=f'selected-{job}', jobs=[job])
+                answer = self.pool('schedule-selected', **request)
+                self.assertEqual(answer['status'], 'BATCH')
+                self.assertEqual([(order['job'], order['worker'], order['status'], order['source'])
+                                  for order in answer['orders']], [(job, worker, 'SEND_ONCE', source)])
+                saved = record.read_bytes()
+                self.assertEqual(self.pool('schedule-selected', **request),
+                                 {'status': 'RECONCILE', 'jobs': [job]})
+                self.assertEqual(record.read_bytes(), saved)
+                with closing(sqlite3.connect(record.as_uri() + '?mode=ro', uri=True)) as database:
+                    self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (8,))
+        actual = self.pool('inspect')['jobs']
+        self.assertEqual(actual[0], before)
+        self.assertEqual([job['state'] for job in actual], ['QUEUED', 'SEND', 'SEND', 'SEND'])
+        with closing(sqlite3.connect(record.as_uri() + '?mode=ro', uri=True)) as database:
+            self.assertEqual(database.execute('SELECT event, job FROM pool_events ORDER BY rowid').fetchall(),
+                             [(f'selected-{job}', job) for job in jobs])
+
+    def test_pool_schedule_selected_rolls_back_terminal_trigger_migration(self):
+        record, _ = self.plan_schema_eight_pool([WORKER], ('a-closed', 'b-next'))
+        worker = {'state': 'idle', 'eligible': ['a-closed'], 'readback': 'idle-first'}
+        census = {'census': 'fixture-census', 'complete': True, 'blocked_files': [],
+                  'workers': {WORKER: worker}}
+        first = self.pool('schedule', event='history-order', **census)
+        self.assertEqual((first['status'], first['job']), ('SEND_ONCE', 'a-closed'))
+        terminal = 'fixture-terminal-proof'
+        self.assertEqual(self.pool('close-unstarted', HOST, job=first['job'],
+                                   reservation=first['reservation'], marker=first['marker'],
+                                   worker=WORKER, disposition='rejected-before-dispatch',
+                                   attempt='fixture-attempt', readback=terminal)['status'], 'NO_EFFECT')
+        before = self.pool('inspect')
+        opening = record.read_bytes()
+        worker['eligible'] = ['b-next']
+        self.assertEqual(self.pool('schedule-selected', event=terminal, jobs=['b-next'],
+                                   fill_ready=True, **census), {'status': 'RECONCILE'})
+        self.assertEqual(record.read_bytes(), opening)
+        self.assertEqual(self.pool('inspect'), before)
+
+    def test_pool_schedule_selected_rolls_back_historical_protection_on_wait_and_replay(self):
+        record, _ = self.plan_schema_eight_pool([WORKER], ('a-history', 'b-next'))
+        worker = {'state': 'idle', 'eligible': ['a-history'], 'readback': 'idle-history'}
+        census = {'census': 'fixture-census', 'complete': True, 'blocked_files': [],
+                  'workers': {WORKER: worker}}
+        event = 'history-order'
+        first = self.pool('schedule', event=event, **census)
+        self.assertEqual((first['status'], first['job']), ('SEND_ONCE', 'a-history'))
+        order = {'job': first['job'], 'reservation': first['reservation'], 'worker': WORKER,
+                 'turn': '10000000-0000-4000-8000-000000000007'}
+        self.assertEqual(self.pool('observe', **order, outcome='started', marker=first['marker'],
+                                   readback='history-start', receipt='history-receipt',
+                                   first_action='history-action', started_at='2026-11-25T00:00:00Z')['status'],
+                         'STARTED')
+        self.assertEqual(self.pool('report', **order, evidence='original-history-report',
+                                   outcome='PASS', subagents=[])['status'], 'REPORTED')
+        # Model the order/report alias written by an older Dispatcher.
+        with closing(sqlite3.connect(record)) as database, database:
+            raw, = database.execute("SELECT report FROM pool_jobs WHERE job = 'a-history'").fetchone()
+            report = dict(json.loads(raw), evidence=event)
+            database.execute("UPDATE pool_jobs SET report = ? WHERE job = 'a-history'",
+                             (json.dumps(report),))
+            self.assertEqual(database.execute('PRAGMA user_version').fetchone(), (8,))
+        before = self.pool('inspect')
+        self.assertEqual(before['held_result_order_aliases'], ['a-history'])
+        self.assertFalse(before['historical_result_order_protected'])
+        opening = record.read_bytes()
+        census['workers'][WORKER] = {'state': 'idle', 'eligible': [], 'readback': 'idle-unmatched',
+                                     'last_pool_turn': order['turn']}
+        for original_event in ('unmatched-selected', event):
+            self.assertEqual(self.pool('schedule-selected', event=original_event, jobs=['b-next'],
+                                       fill_ready=True, **census), {'status': 'RECONCILE'})
+            self.assertEqual(record.read_bytes(), opening)
+        self.assertEqual(self.pool('inspect'), before)
+
     def test_pool_orders_keep_original_source_after_plan_extension(self):
         first_source = self.plan_independent_pool_jobs([WORKER], ('first',), revision='original')
         second_source = self.plan_independent_pool_jobs([WORKER], revision='extended')
