@@ -8,6 +8,7 @@ import io
 import json
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +27,13 @@ class SchemaStatusTest(unittest.TestCase):
     def invoke(self, contents):
         files = {ROOT / path: (path, data) for path, data in contents.items()}
         reads = []
+        stat = Path.stat
+        schema_files = {ROOT / SOURCE, ROOT / WORKING}
+
+        def stat_memory(path, *, follow_symlinks=True):
+            if follow_symlinks and path in schema_files and path in files:
+                return SimpleNamespace(st_size=len(files[path][1]))
+            return stat(path, follow_symlinks=follow_symlinks)
 
         def open_memory(path, mode='r', *args, **kwargs):
             if mode not in ('r', 'rb'):
@@ -43,6 +51,7 @@ class SchemaStatusTest(unittest.TestCase):
 
         with (
             patch.object(Path, 'open', open_memory),
+            patch.object(Path, 'stat', stat_memory),
             patch.object(sys, 'argv', [str(SCRIPT), 'schema-status', '--root', str(ROOT)]),
             redirect_stdout(io.StringIO()) as output,
         ):
