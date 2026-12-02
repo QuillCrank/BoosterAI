@@ -30,8 +30,8 @@
     "scripts/codex_quota_c8e13a62.py": "eb76323afcd4484a6a8cff62aa323f2234b0ce46db9b5a715b96ac5ea37d63a6",
     "scripts/continuity_plan_64e9b1c2.py": "30481ebe93fc27f90dcc48ed08505c4c2f65943a3a3dfb91b0e88593ccc616d2",
     "scripts/contribution_preflight_5c294f8d.py": "e91b2e56101a6772b1338eceed26e50c17c86c469b30e636e0b709f9414d0602",
-    "scripts/dispatcher_pool_69b43ed2.py": "6482cf9d41349ccffed0eced08f4f7a536f83a1b05e5023bbb494f0c1b0ddfc1",
-    "scripts/dispatcher_startup_28a6d5c1.py": "9f8c127644f92b287645077f93ab2cb02781bdda7ad9dfb9932185a2cc747d51",
+    "scripts/dispatcher_pool_69b43ed2.py": "582720248721cdbd2a996c8f38a338c3a64e4cc73c867b83f36388660ab86968",
+    "scripts/dispatcher_startup_28a6d5c1.py": "8c6808d64257ef936810b242b06bf6c56c96b65bc257c6ba93c042205ea9ab22",
     "scripts/find_directory.py": "bd3871a2867e7f8895e93f5e00a87e4673558bd4499fdc221c0df739f31cf6f6",
     "scripts/flow_cards_f930b1a6.py": "277206e134ef6ea73f4df92e9dc6989cc2fa32a00a245a9106e022062bba097e",
     "scripts/flow_schema_42d8e671.py": "0198d22c3bcc6310c95408c0973ed625a10fce619a8ef2c43bd36bf7e6ddc4f4",
@@ -73,7 +73,7 @@
     "tests/test_codex_banked_reset_741c9e25.py": "4f52b9f0fd8ebda37cf31298ef75917ee5fa4b799b05c08738988e492e775770",
     "tests/test_continuity_plan.py": "db85349222038a4e47a4157439c2211979e2651510183058d604359419c46046",
     "tests/test_contribution_preflight.py": "efcf0226716cafaad9486707d8898087b2d16d23dc45a7c27b812dcf49b77f3b",
-    "tests/test_dispatcher_startup.py": "d5b6474a2899e7f4eaa9b88ecaa43a3a787d70d0e48a7477a400b22fbab6abe7",
+    "tests/test_dispatcher_startup.py": "4efa055af68afe1c649829f45a5935ac50291078b45352227f65d1abe35c3e69",
     "tests/test_find_directory.py": "137fc1b24b9a485638e020ff328450dedafd66a5ff2a40061d47e83585661fa9",
     "tests/test_flow_cards.py": "8d60387faa11ba61c9372bc16f95c11206a0425f3a3097da1cdb20ff6d10ce08",
     "tests/test_flow_schema.py": "5e1a40b93b1985fe22d781827c81193dc1f9e2ca63e13c111fe5081298d4fce3",
@@ -89,5 +89,5 @@
     "tests/test_task_cards.py": "84fba06095e240aba798c239b59ecc67af4e0dee3e3efdddb421c7c03f7944ac"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "c78c35ebaf6b0cc36539780183c774b63d5b6e5f"
+  "source_commit": "ddab866f510a7f8cec61fd0d81f33443f3869897"
 }
