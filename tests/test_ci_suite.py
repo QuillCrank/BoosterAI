@@ -47,6 +47,43 @@ class FixtureResponse(io.BytesIO):
         return self.url
 
 
+class CIHelpOutputTests(unittest.TestCase):
+    """Verify standalone help delivery with controlled caller streams."""
+
+    def test_missing_stdout_keeps_the_standalone_help_fallback(self):
+        stderr = io.StringIO()
+        with (redirect_stdout(None), redirect_stderr(stderr),
+              patch.object(ci, '__name__', '__main__'),
+              patch.object(ci.sys, 'argv', ['ci_suite', '--help']),
+              patch.object(ci, 'test_workspace') as workspace_probe,
+              patch.object(ci, 'run_selected') as suite):
+            with self.assertRaises(SystemExit) as result:
+                ci.main()
+        self.assertEqual(result.exception.code, 0)
+        self.assertIn('--python PYTHON', stderr.getvalue())
+        workspace_probe.assert_not_called()
+        suite.assert_not_called()
+
+    def test_short_standalone_help_write_fails_without_closing_borrowed_stream(self):
+        class ShortWrite(io.StringIO):
+            def write(self, text):
+                return super().write(text[:-1])
+
+        stdout, stderr = ShortWrite(), io.StringIO()
+        with (redirect_stdout(stdout), redirect_stderr(stderr),
+              patch.object(ci, '__name__', '__main__'),
+              patch.object(ci.sys, 'argv', ['ci_suite', '-h']),
+              patch.object(ci, 'test_workspace') as workspace_probe,
+              patch.object(ci, 'run_selected') as suite):
+            with self.assertRaises(SystemExit) as failure:
+                ci.main()
+        self.assertEqual(failure.exception.code, 2)
+        self.assertFalse(stdout.closed)
+        self.assertEqual(stderr.getvalue(), 'CI runner error: could not write help\n')
+        workspace_probe.assert_not_called()
+        suite.assert_not_called()
+
+
 class CISelectionTests(unittest.TestCase):
     """Distinguish an empty selection, skipped outcomes and completed peers."""
 

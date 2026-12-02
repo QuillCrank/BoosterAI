@@ -247,6 +247,35 @@ def run_selected():
         return 0
 
 
+def _write_help_output(stream, message):
+    if stream is None:
+        return False
+    try:
+        if stream.write(message) != len(message):
+            raise OSError("short help write")
+        stream.flush()
+    except (OSError, ValueError):
+        if stream is sys.__stdout__ or stream is sys.__stderr__:
+            # Prevent another flush of the failed process stream at shutdown.
+            try:
+                stream.close()
+            except (OSError, ValueError):
+                pass
+        return False
+    return True
+
+
+class _CIArgumentParser(argparse.ArgumentParser):
+    def print_help(self, file=None):
+        if __name__ != "__main__" or file is not None:
+            return super().print_help(file)
+
+        stream = sys.stdout if sys.stdout is not None else sys.stderr
+        if not _write_help_output(stream, self.format_help()):
+            _write_help_output(sys.stderr, "CI runner error: could not write help\n")
+            self.exit(2)
+
+
 def main():
     """Validate and run a requested preinstalled interpreter without host changes.
 
@@ -255,7 +284,7 @@ def main():
     Missing runtimes fail explicitly unless the caller has opted into the
     fixed, pinned Windows/Python 3.10 CI-only download. No version is skipped.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _CIArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
