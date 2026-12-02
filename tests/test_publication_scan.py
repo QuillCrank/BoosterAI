@@ -191,6 +191,30 @@ class PublicationScanTests(unittest.TestCase):
         self.assertEqual((caught.exception.code, caught.exception.index), ('file_changed', 0))
         self.assertEqual(self.file.read_bytes(), original)
 
+    def test_growing_file_reads_only_the_opening_size_plus_one(self):
+        """Bound the physical read while preserving both growth diagnostics."""
+        opening = b'general reusable text\n'
+        limit = len(opening) + 8
+        for growth, reason in ((1, 'file_changed'), (9, 'file_too_large')):
+            with self.subTest(reason=reason):
+                self.file.write_bytes(opening)
+                with self.file.open('rb', buffering=0) as stream:
+                    read, open_file = stream.read, self.file.open
+
+                    def grow_then_read(size):
+                        with open_file('ab', buffering=0) as writer:
+                            writer.write(b'x' * growth)
+                        return read(size)
+
+                    with (patch.object(scanner, 'MAX_FILE_BYTES', limit),
+                          patch.object(Path, 'open', return_value=stream) as open_read,
+                          patch.object(stream, 'read', side_effect=grow_then_read) as read_data,
+                          self.assertRaises(scanner.ScanError) as caught):
+                        scanner.scan_manifest(self.directory, self.manifest)
+                    open_read.assert_called_once_with('rb', buffering=0)
+                    read_data.assert_called_once_with(len(opening) + 1)
+                self.assertEqual((caught.exception.code, caught.exception.index), (reason, 0))
+
     def test_access_denial_has_distinct_redacted_error(self):
         info = self.file.lstat()
         with patch.object(Path, 'open', side_effect=PermissionError('private-fixture-path')):
