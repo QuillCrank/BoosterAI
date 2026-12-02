@@ -3,6 +3,7 @@
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -64,6 +65,51 @@ class BuildPluginPayloadTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, b'')
         self.assertIn(result.stderr, (b'invalid runtime build input\n', b'invalid runtime build input\r\n'))
+
+    def test_embedded_output_failure_preserves_original_process_stdout(self):
+        """Keep the caller's original text stream and binary buffer open."""
+        entry = r"""
+import runpy
+import sys
+
+caller_stdout = sys.stdout
+caller_buffer = caller_stdout.buffer
+assert caller_stdout is sys.__stdout__ and not caller_stdout.closed and not caller_buffer.closed
+main = runpy.run_path(sys.argv[1])['main']
+try:
+    code = main(sys.argv[2:])
+except SystemExit as error:
+    code = error.code
+sys.stderr.write(f'caller_closed={int(caller_stdout.closed)} buffer_closed={int(caller_buffer.closed)}\n')
+# The fixture closes its stream only after observing the caller's state.
+if not caller_stdout.closed:
+    try:
+        caller_stdout.close()
+    except OSError:
+        pass
+raise SystemExit(code)
+"""
+        inputs = (
+            (('--help',), b''),
+            ((PIN_OPTION, self.pin), request_bytes(self.manifest, self.files)),
+        )
+        for buffering in ((), ('-u',)):
+            for arguments, request in inputs:
+                with self.subTest(buffering=buffering, arguments=arguments):
+                    reader, writer = os.pipe()
+                    try:
+                        os.close(reader)
+                        result = subprocess.run(
+                            [sys.executable, '-I', '-S', '-B', *buffering, '-c',
+                             entry, str(BUILDER), *arguments],
+                            input=request, stdout=writer, stderr=subprocess.PIPE, timeout=10,
+                        )
+                    finally:
+                        os.close(writer)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stderr.splitlines(), [
+                        b'unable to write runtime build output', b'caller_closed=0 buffer_closed=0',
+                    ])
 
     def test_builds_deterministic_stored_zip(self):
         first = self.run_builder(request_bytes(self.manifest, self.files), PIN_OPTION, self.pin)

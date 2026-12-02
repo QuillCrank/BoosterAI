@@ -25,6 +25,7 @@ WINDOWS_NAMES = {"AUX", "CON", "NUL", "PRN"} | {
     f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(10)
 }
 ERROR = "invalid runtime build input\n"
+OUTPUT_ERROR = "unable to write runtime build output\n"
 PLUGIN_REPOSITORIES = ('https://github.com/QuillCrank/BoosterAI',)
 PLUGIN_MANIFEST = ".codex-plugin/plugin.json"
 WORKFLOW = "skills/booster-ai-workflow/SKILL.md"
@@ -34,8 +35,36 @@ VERIFIER = '"<PLUGIN_ROOT>/verify_runtime_a84e3f19.py"'
 WRAPPER_PIN = "--expected-manifest-sha256"
 
 
+def write_output(output, payload):
+    """Write and flush help text or build bytes and return the CLI exit status."""
+    try:
+        output.write(payload)
+        output.flush()
+    except OSError:
+        # Only the standalone entry point owns the process stream at shutdown.
+        if __name__ == "__main__" and (
+                output is sys.__stdout__ or output is getattr(sys.__stdout__, "buffer", None)):
+            try:
+                output.close()
+            except OSError:
+                pass
+        sys.stderr.write(OUTPUT_ERROR)
+        return 2
+    return 0
+
+
 class BuildArgumentParser(argparse.ArgumentParser):
     """Use the fixed failure diagnostic for malformed CLI arguments."""
+
+    def print_help(self, file=None):
+        """Emit help without argparse suppressing output failures."""
+        output = sys.stdout if file is None else file
+        if output is None:
+            output = sys.stderr
+        if output is not None:
+            status = write_output(output, self.format_help())
+            if status:
+                self.exit(status)
 
     def error(self, message):
         """Exit without exposing the supplied arguments in the diagnostic."""
@@ -182,8 +211,7 @@ def main(argv=None):
     except (ValueError, RecursionError):
         sys.stderr.write(ERROR)
         return 2
-    sys.stdout.buffer.write(payload)
-    return 0
+    return write_output(sys.stdout.buffer, payload)
 
 
 if __name__ == "__main__":
