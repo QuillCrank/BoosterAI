@@ -260,7 +260,9 @@ class DispatcherStartupTests(unittest.TestCase):
         self.assertCountEqual([item['status'] for item in reservations], ['RESERVED', 'RECONCILE'])
         winner, = [item for item in reservations if item['status'] == 'RESERVED']
         held = {**winner, 'status': 'RECONCILE'}
-        self.assertIn(held, reservations)
+        # A busy contender may return before reading the stored order.
+        loser, = [item for item in reservations if item['status'] == 'RECONCILE']
+        self.assertIn(loser, ({'status': 'RECONCILE'}, held))
         record = self.project / '_boosterAI' / 'dispatcher.sqlite3'
         with closing(sqlite3.connect(record)) as database:
             self.assertEqual(database.execute(

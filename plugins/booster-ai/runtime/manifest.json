@@ -9,7 +9,7 @@
     "references/design-evidence.md": "5a3132144efd0965b125c5adbec94fecd2f897939662ebcecab1179e4e9a2942",
     "references/engineering-procedures.md": "a7be83945da3183f4ac26f0f4bb8f616efaeca29d90ffa376f8dc9cc89125cd2",
     "references/functional-partials.md": "3225ba1be6b65ab6f5e3be1abcca844c5478b5721d6af4af35118ef10b526312",
-    "references/host-adapter.md": "39ec7f4fe872d692b6d7d4608f98516f1d2e469851d264ecdb11a37da899e9d7",
+    "references/host-adapter.md": "574fe4eb6b4649c8cade09f9856ae12686af57498e3a1cfac6a1b018abce04a7",
     "references/image-reading-procedure.md": "70cd6d2339646bb6fb59070c937625fc21517fdd2dc52e7fe699a825a7570687",
     "references/in-flight-messages.md": "ff77c698e611d04be455be0d83f4818b6fef2ff38b9f7f1bead70c9e9194c07f",
     "references/independent-acceptance.md": "4d83508fdf2c8747033640efc27b8220fe29bb493df3b5d51c30cc589375c30c",
@@ -45,7 +45,7 @@
     "scripts/records_preview_86e2b407.py": "5db971e191a9a9c0b17d56a3d8469e44e6f9aed2953aaa76e35e368b5488f8fd",
     "scripts/review_delivery_74b6a203.py": "fc05b79b91490a1f01b19f8df69ad735aeb4c97307b6d352c1b2957895ec98fa",
     "scripts/review_receipt_9d1b4c72.py": "50b042521011c0af0ab836536d35b1987453a9bd8227db53b50de27645599418",
-    "scripts/task_cards_a61e2c97.py": "75a71e0e27191c927d71649fad9198e4d36f0885446649b35174bd8b65c18921",
+    "scripts/task_cards_a61e2c97.py": "15ec5d68ef35bb3dd85a912559292433b7bc4140b23796265cdcdbf3bc933dcf",
     "solutions/README.md": "84a8492b6436a25694e81d88c76b1754f6a6b3a75f11497a8623c90ca10d76b5",
     "solutions/archive.schema.json": "365632e7d1e030db3eb2be358f5b92beee5126d34e8ae19dc8e07981ff007342",
     "solutions/filesystem/search/find-child-directories-js/metadata.json": "965c87054cb3505d42de54104fb3a5c4229684a8328683cb7ba70885981d46ec",
@@ -73,7 +73,7 @@
     "tests/test_codex_banked_reset_741c9e25.py": "4f52b9f0fd8ebda37cf31298ef75917ee5fa4b799b05c08738988e492e775770",
     "tests/test_continuity_plan.py": "db85349222038a4e47a4157439c2211979e2651510183058d604359419c46046",
     "tests/test_contribution_preflight.py": "efcf0226716cafaad9486707d8898087b2d16d23dc45a7c27b812dcf49b77f3b",
-    "tests/test_dispatcher_startup.py": "98d67b3939124b93799629a43edd10ab196ca798a816c6b73af57e26f3c7469b",
+    "tests/test_dispatcher_startup.py": "8eaf66578de93268de8c2ebb03d235f908ce9e5e7098111a47602b5def0eb80e",
     "tests/test_find_directory.py": "137fc1b24b9a485638e020ff328450dedafd66a5ff2a40061d47e83585661fa9",
     "tests/test_flow_cards.py": "8d60387faa11ba61c9372bc16f95c11206a0425f3a3097da1cdb20ff6d10ce08",
     "tests/test_flow_schema.py": "5e1a40b93b1985fe22d781827c81193dc1f9e2ca63e13c111fe5081298d4fce3",
@@ -86,8 +86,8 @@
     "tests/test_publication_scan.py": "e73b506d29dc149e6224cf2601b693762dda3de4e21c9c257dc8374ad14f4d60",
     "tests/test_records_preview_86e2b407.py": "c64e6dcf97518dd1fed105e71ced5cb917fe01b0b75ef00897c55113158bbe37",
     "tests/test_repo_temp.py": "e96ba6a86e88c32339383d1fcc6081f7fbdd7ad8878f5930beb57fbd68fca03a",
-    "tests/test_task_cards.py": "84fba06095e240aba798c239b59ecc67af4e0dee3e3efdddb421c7c03f7944ac"
+    "tests/test_task_cards.py": "557a0f2565619e29bf1298c1d48168114dd36c63b15a78e1c18fab825b4f8f7b"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "c949b18c4d25ff790e213e7a7f7e81bbc38395a8"
+  "source_commit": "09b9b315526f7732894a446a269dbc5460ea53e9"
 }

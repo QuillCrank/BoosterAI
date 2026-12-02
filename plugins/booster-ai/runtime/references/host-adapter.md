@@ -191,6 +191,15 @@ or active turn as applicable, and the latest `last_pool_turn` when recorded.
 Check STOP, quota, plan provenance, prerequisites, file claims and worker
 eligibility before acting.
 
+For report-driven refill, put the authorized Dispatcher report destination
+(title, host and thread ID) in each saved worker instruction. Before sending,
+verify the destination and permission through supported Desktop history. Send
+the original terminal report once to that destination. The project owner
+remains responsible for integration. If the report went elsewhere or delivery
+is uncertain, reconcile the original destination, receipt and effects through
+supported history. Preserve the original as the sole terminal report for that
+completion.
+
 Before a report-driven handoff, register the next authorized card. Match the
 original worker report to its host receipt and saved job when it arrives.
 A report can reach a Dispatcher turn that is already active. Record the
