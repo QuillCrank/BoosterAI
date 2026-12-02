@@ -1,13 +1,17 @@
 """Exercise the standalone plugin payload builder with in-memory inputs."""
 
+from contextlib import redirect_stderr, redirect_stdout
 from hashlib import sha256
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from zipfile import ZIP_STORED, ZipFile
 
 
@@ -110,6 +114,35 @@ raise SystemExit(code)
                     self.assertEqual(result.stderr.splitlines(), [
                         b'unable to write runtime build output', b'caller_closed=0 buffer_closed=0',
                     ])
+
+    def test_embedded_explicit_short_write_reports_output_failure(self):
+        """Report an accepted output prefix without closing caller streams."""
+        main = runpy.run_path(str(BUILDER))['main']
+        outputs = (
+            (('--help',), b'', False),
+            ((PIN_OPTION, self.pin), request_bytes(self.manifest, self.files), True),
+        )
+        for arguments, request, binary in outputs:
+            with self.subTest(binary=binary):
+                stdout, stderr = StringIO(), StringIO()
+                stdout.buffer = BytesIO()
+                target = stdout.buffer if binary else stdout
+                write = target.write
+                with (redirect_stdout(stdout), redirect_stderr(stderr),
+                      patch.object(sys, 'stdin', SimpleNamespace(buffer=BytesIO(request))),
+                      patch.object(target, 'write', side_effect=lambda data: write(data[:3])) as short_write):
+                    try:
+                        code = main(arguments)
+                    except SystemExit as error:
+                        code = error.code
+                short_write.assert_called_once()
+                payload, = short_write.call_args.args
+                self.assertGreater(len(payload), 3)
+                self.assertEqual(target.getvalue(), payload[:3])
+                self.assertEqual(code, 2)
+                self.assertEqual(stderr.getvalue(), 'unable to write runtime build output\n')
+                self.assertFalse(stdout.closed)
+                self.assertFalse(stdout.buffer.closed)
 
     def test_builds_deterministic_stored_zip(self):
         first = self.run_builder(request_bytes(self.manifest, self.files), PIN_OPTION, self.pin)

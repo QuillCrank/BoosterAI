@@ -38,7 +38,9 @@ WRAPPER_PIN = "--expected-manifest-sha256"
 def write_output(output, payload):
     """Write and flush help text or build bytes and return the CLI exit status."""
     try:
-        output.write(payload)
+        written = output.write(payload)
+        if isinstance(written, int) and 0 < written < len(payload):
+            raise OSError("short output write")
         output.flush()
     except OSError:
         # Only the standalone entry point owns the process stream at shutdown.
