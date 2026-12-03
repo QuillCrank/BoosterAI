@@ -259,6 +259,26 @@ def unique_manifest_object(pairs):
     return result
 
 
+def _read_manifest_bytes(stream):
+    """Read through EOF while holding no more than the manifest byte limit."""
+    if stream is None:
+        raise OSError('standard input is unavailable')
+    raw = bytearray()
+    while True:
+        remaining = MAX_INPUT_BYTES + 1 - len(raw)
+        try:
+            chunk = stream.read(remaining)
+        except ValueError:
+            raise OSError('standard input is unavailable') from None
+        if not isinstance(chunk, bytes):
+            raise OSError('standard input did not return bytes')
+        if not chunk:
+            return raw
+        if len(chunk) >= remaining:
+            raise ScanError('invalid_manifest')
+        raw.extend(chunk)
+
+
 def main(argv=None):
     """Require one nonblank project root before reading a bounded, private stdin manifest."""
     parser_options = {}
@@ -272,9 +292,7 @@ def main(argv=None):
     exit_code = 2
     try:
         root = validated_root(args.root[0])
-        raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
-        if len(raw) > MAX_INPUT_BYTES:
-            raise ScanError('invalid_manifest')
+        raw = _read_manifest_bytes(getattr(sys.stdin, 'buffer', None))
         try:
             manifest = json.loads(raw.decode('utf-8-sig'),
                                   object_pairs_hook=unique_manifest_object)

@@ -39,6 +39,69 @@ class PublicationScanTests(unittest.TestCase):
                               input=json.dumps(manifest), text=True, capture_output=True,
                               cwd=ROOT)
 
+    def test_fragmented_manifest_is_complete_only_at_eof(self):
+        """Validate all input chunks before inspecting any listed file."""
+        body = json.dumps(self.manifest).encode()
+        cases = (
+            ((body[:7], body[7:], b''), 0, 'NO_MATCH_REVIEW_REQUIRED'),
+            ((body, b'additional text', b''), 2, 'ERROR'),
+        )
+        for chunks, status, result in cases:
+            with (
+                self.subTest(status=status),
+                patch.object(sys, 'stdin') as stdin,
+                patch.object(scanner, 'scan_manifest', wraps=scanner.scan_manifest) as scan,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                stdin.buffer.read.side_effect = chunks
+                self.assertEqual(scanner.main(['--root', str(self.directory)]), status)
+                report = json.loads(stdout.getvalue())
+                self.assertEqual(report['status'], result)
+                self.assertEqual(stderr.getvalue(), '')
+                self.assertEqual(stdin.buffer.read.call_count, len(chunks))
+                if status == 0:
+                    scan.assert_called_once_with(self.directory, self.manifest)
+                else:
+                    self.assertEqual(report['error'], 'invalid_manifest')
+                    scan.assert_not_called()
+
+    def test_partial_reads_include_the_last_byte_of_the_budget(self):
+        """Reject the first excess byte while accepting EOF at the exact limit."""
+        body = json.dumps(self.manifest).encode()
+        limit = len(body) + 1
+        for final, status in ((b'', 0), (b' ', 2)):
+            with (
+                self.subTest(status=status),
+                patch.object(scanner, 'MAX_INPUT_BYTES', limit),
+                patch.object(sys, 'stdin') as stdin,
+                redirect_stdout(StringIO()) as stdout,
+            ):
+                stdin.buffer.read.side_effect = [body, b' ', final]
+                self.assertEqual(scanner.main(['--root', str(self.directory)]), status)
+                self.assertEqual([item.args[0] for item in stdin.buffer.read.call_args_list],
+                                 [limit + 1, 2, 1])
+                if status:
+                    self.assertEqual(json.loads(stdout.getvalue())['error'], 'invalid_manifest')
+
+    def test_unavailable_manifest_input_has_fixed_error(self):
+        """Treat a missing binary stream or a non-byte read as an input error."""
+        with (
+            patch.object(sys, 'stdin', StringIO()),
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(scanner.main(['--root', str(self.directory)]), 2)
+            self.assertEqual(json.loads(stdout.getvalue())['error'], 'read_failed')
+            self.assertEqual(stderr.getvalue(), '')
+        with (
+            patch.object(sys, 'stdin') as stdin,
+            redirect_stdout(StringIO()) as stdout,
+        ):
+            stdin.buffer.read.return_value = None
+            self.assertEqual(scanner.main(['--root', str(self.directory)]), 2)
+            self.assertEqual(json.loads(stdout.getvalue())['error'], 'read_failed')
+
     def test_deep_json_returns_redacted_manifest_error(self):
         payload = '[' * 30000 + '0' + ']' * 30000
         self.assertLess(len(payload.encode('utf-8')), scanner.MAX_INPUT_BYTES)
@@ -72,7 +135,7 @@ class PublicationScanTests(unittest.TestCase):
                         stack.enter_context(patch.object(output, 'write', return_value=0))
                     stdout = None if mode == 'missing' else output
                     stdin = stack.enter_context(patch.object(sys, 'stdin'))
-                    stdin.buffer.read.return_value = raw
+                    stdin.buffer.read.side_effect = [raw, b'']
                     stack.enter_context(patch.object(sys, 'stdout', stdout))
                     stack.enter_context(patch.object(sys, 'stderr', diagnostic))
                     if argv == ['--help']:
@@ -299,10 +362,12 @@ class PublicationScanRootArgumentTests(unittest.TestCase):
             redirect_stdout(StringIO()) as stdout,
             redirect_stderr(StringIO()) as stderr,
         ):
-            stdin.buffer.read.return_value = json.dumps(manifest).encode('utf-8')
+            body = json.dumps(manifest).encode('utf-8')
+            stdin.buffer.read.side_effect = [body, b'']
             self.assertEqual(scanner.main(['--root', root]), 0)
         validate.assert_called_once_with(root)
-        stdin.buffer.read.assert_called_once_with(scanner.MAX_INPUT_BYTES + 1)
+        self.assertEqual([item.args[0] for item in stdin.buffer.read.call_args_list],
+                         [scanner.MAX_INPUT_BYTES + 1, scanner.MAX_INPUT_BYTES + 1 - len(body)])
         scan.assert_called_once_with(ROOT, manifest)
         self.assertEqual(json.loads(stdout.getvalue()), report)
         self.assertEqual(stderr.getvalue(), '')
