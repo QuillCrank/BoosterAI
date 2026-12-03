@@ -245,6 +245,9 @@ def deletion_plan(root, timestamp, *, redact_io_errors=False, redact_decode_erro
             except OSError as error:
                 reason = 'log record unreadable' if redact_io_errors else str(error)
                 skipped.append({'file':candidate.name,'reason':reason})
+            except UnicodeDecodeError as error:
+                reason = 'invalid log record UTF-8' if redact_decode_errors else str(error)
+                skipped.append({'file': candidate.name, 'reason': reason})
             except json.JSONDecodeError as error:
                 reason = 'invalid log record JSON' if redact_decode_errors else str(error)
                 skipped.append({'file': candidate.name, 'reason': reason})

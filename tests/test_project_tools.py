@@ -56,6 +56,38 @@ class ProjectIndexReadBudgetTests(unittest.TestCase):
 
 
 class DailyLogPreconditionTests(unittest.TestCase):
+    def test_retention_planner_masks_invalid_utf8_only_on_explicit_plan(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        log = root / 'logs/2020-01-01.jsonl'
+        fault = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        argv = ['project_tools.py', 'plan-log-deletion', '--root', str(project)]
+        with (
+            patch.object(p, 'workspace', return_value=root),
+            patch.object(p, 'locked'),
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'iterdir', side_effect=lambda: iter((log,))),
+            patch.object(p, 'log_identity', side_effect=fault),
+        ):
+            with (
+                patch.object(sys, 'argv', argv),
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(p.main(), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report['skipped'], [{'file': log.name, 'reason': 'invalid log record UTF-8'}])
+            self.assertEqual(report['plan']['files'], [])
+            self.assertEqual(report['deleted'], [])
+            self.assertFalse(report['approval_required'])
+            self.assertEqual(stderr.getvalue(), '')
+
+            for options in ({}, {'redact_io_errors': True}):
+                with self.subTest(options=options):
+                    _, skipped = p.deletion_plan(root, p.utc_now(), **options)
+                    self.assertEqual(skipped, [{'file': log.name, 'reason': str(fault)}])
+
     def test_retention_planner_masks_json_syntax_only_on_explicit_plan(self):
         root = Path('selected-workspace')
         log = root / 'logs/2000-01-01.jsonl'
