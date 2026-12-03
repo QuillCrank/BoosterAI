@@ -946,26 +946,36 @@ def project_index_identity(info):
 def project_index_read_file(base, relative, include_bytes=False):
     """Hash one stable single-link file and optionally return its bounded bytes.
 
-    Check the path and the opened handle before and after reading. A change,
-    hard link, reparse point, nonregular file or oversized index fails closed.
+    Check the path and the opened handle before and after reading. Read at most
+    the opening size and one extra byte to detect growth. A change, hard link,
+    reparse point, nonregular file or oversized index fails closed.
     This is cooperative change detection, not a defense against all OS races.
     """
     path=safe(base,relative);initial=path.lstat()
     require(stat.S_ISREG(initial.st_mode) and not (getattr(initial,'st_file_attributes',0)&0x400)
             and initial.st_nlink==1,'project index source must be an unlinked regular file')
-    if include_bytes:require(initial.st_size<=8*1024*1024,'project index exceeds size limit')
+    index_limit = 8 * 1024 * 1024
+    if include_bytes:
+        require(initial.st_size <= index_limit, 'project index exceeds size limit')
     digest=hashlib.sha256();chunks=[];length=0
-    with path.open('rb') as stream:
+    # Use an unbuffered handle so the opening size also bounds physical reads.
+    with path.open('rb', buffering=0) as stream:
         opened=os.fstat(stream.fileno())
         require(stat.S_ISREG(opened.st_mode) and opened.st_nlink==1
                 and project_index_identity(opened)==project_index_identity(initial),'project index source changed')
-        while True:
-            chunk=stream.read(1024*1024)
-            if not chunk:break
+        while length < opened.st_size:
+            chunk = stream.read(min(1024 * 1024, opened.st_size - length))
+            if not chunk:
+                break
             length+=len(chunk);digest.update(chunk)
             if include_bytes:
-                require(length<=8*1024*1024,'project index exceeds size limit');chunks.append(chunk)
-        require(project_index_identity(os.fstat(stream.fileno()))==project_index_identity(initial),
+                chunks.append(chunk)
+        extra = stream.read(1) if length == opened.st_size else b''
+        final = os.fstat(stream.fileno())
+        if include_bytes:
+            require(max(length + len(extra), final.st_size) <= index_limit,
+                    'project index exceeds size limit')
+        require(not extra and project_index_identity(final) == project_index_identity(initial),
                 'project index source changed')
     current=path.lstat()
     require(stat.S_ISREG(current.st_mode) and not (getattr(current,'st_file_attributes',0)&0x400)

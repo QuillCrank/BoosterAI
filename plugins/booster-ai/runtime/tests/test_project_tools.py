@@ -13,6 +13,46 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('project_tools',ROOT/'scripts/project_tools.py')
 p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 
+class ProjectIndexReadBudgetTests(unittest.TestCase):
+    def test_growth_bounds_source_and_index_reads(self):
+        root = workspace(self)
+        original_open = Path.open
+        content = b'owned selected record'
+        index_limit = 8 * 1024 * 1024
+        for name, include_bytes, new_size, message in (
+            ('source', False, 2 * 1024 * 1024, 'project index source changed'),
+            ('index', True, 2 * 1024 * 1024, 'project index source changed'),
+            ('oversize', True, index_limit + 1, 'project index exceeds size limit'),
+        ):
+            with self.subTest(name=name):
+                path = root / (name + '.txt')
+                path.write_bytes(content)
+                reads = []
+
+                def observe_open(selected, mode='r', *args, **kwargs):
+                    stream = original_open(selected, mode, *args, **kwargs)
+                    if selected == path and mode == 'rb':
+                        read = stream.read
+
+                        def read_after_growth(count):
+                            if not reads:
+                                with original_open(path, 'ab') as writer:
+                                    writer.truncate(new_size)
+                            data = read(count)
+                            reads.append((count, len(data)))
+                            return data
+
+                        stream.read = read_after_growth
+                    return stream
+
+                with (patch.object(Path, 'open', observe_open),
+                      self.assertRaisesRegex(ValueError, '^' + message + '$')):
+                    p.project_index_read_file(root, path.name, include_bytes=include_bytes)
+                self.assertEqual(sum(count for count, _ in reads), len(content) + 1)
+                self.assertEqual(sum(size for _, size in reads), len(content) + 1)
+                self.assertEqual(path.stat().st_size, new_size)
+
+
 class ProjectToolsTests(unittest.TestCase):
     def setUp(self):
         self.project=workspace(self)
