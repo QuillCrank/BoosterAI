@@ -1,6 +1,6 @@
 {
   "name": "booster-ai",
-  "version": "0.2.181",
+  "version": "0.2.182",
   "hooks": "./runtime/hooks/dispatcher.json",
   "description": "Apply and verify the bundled BoosterAI skill and harness in an authorized project.",
   "author": {

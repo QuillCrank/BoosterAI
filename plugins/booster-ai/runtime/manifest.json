@@ -28,7 +28,7 @@
     "scripts/claim_guard_8d31f72a.py": "466f688138a5e8a284546a00aad9586cd92b9e9771681855bf8a2fa3c17089d0",
     "scripts/codex_banked_reset_741c9e25.py": "d8b47574f43c48f3a59cae9aec2b6031790630b7ac7db61d80984c17e87ced86",
     "scripts/codex_quota_c8e13a62.py": "eb76323afcd4484a6a8cff62aa323f2234b0ce46db9b5a715b96ac5ea37d63a6",
-    "scripts/continuity_plan_64e9b1c2.py": "30481ebe93fc27f90dcc48ed08505c4c2f65943a3a3dfb91b0e88593ccc616d2",
+    "scripts/continuity_plan_64e9b1c2.py": "9d9fd78179045614b73414c495ad93146ee85b730a283b0625f87425948cacb8",
     "scripts/contribution_preflight_5c294f8d.py": "e91b2e56101a6772b1338eceed26e50c17c86c469b30e636e0b709f9414d0602",
     "scripts/dispatcher_pool_69b43ed2.py": "62b835976c578376bc1a137c5c9627a34c27d49b4b2f4d61c5e8b9c3a5a3ba60",
     "scripts/dispatcher_startup_28a6d5c1.py": "4789ec578c682c47ddd1df32290dcd3fb0a7d946662ed498889d3c4f9d067906",
@@ -40,7 +40,7 @@
     "scripts/harness_state_2fc47a91.py": "44498f50616fb29bcee3cf41be8f720d9c8327a8d6cbf9c147884deec923cd78",
     "scripts/harness_unittest_b913ed42.py": "7e77fb1bbb149d86e74b39ab10d18f79e13d2c84eed623214fece13ecf252403",
     "scripts/project_index_freshness_a62e9d47.py": "85d455c419be34dff9820997395943a3930c959c79dc9ba676a406b09adbac20",
-    "scripts/project_tools.py": "b9dddc1377c29ea61ea4ef9c511e3a9a1949b2d4d3c099d2bd4b2c4d78cceb77",
+    "scripts/project_tools.py": "52669cc71e3c14d3ca9435a633c5bd6525d5510282b85b970a8e3f37945e67ac",
     "scripts/publication_scan_91c4e6b2.py": "5ac909cf1f3a3d79542c1fb1701386e370cf6ef4c7f7d0455ef743a5cf68b8b2",
     "scripts/records_preview_86e2b407.py": "5db971e191a9a9c0b17d56a3d8469e44e6f9aed2953aaa76e35e368b5488f8fd",
     "scripts/review_delivery_74b6a203.py": "fc05b79b91490a1f01b19f8df69ad735aeb4c97307b6d352c1b2957895ec98fa",
@@ -71,7 +71,7 @@
     "tests/test_booster.py": "ca72512b054b45a3197b2db01c9180f09af936358517bad6165f696b1cf7b8d7",
     "tests/test_claim_guard.py": "3b645285f151c872f910dbb4ab035bc48e8815b60fc66fb081a8f422fa899832",
     "tests/test_codex_banked_reset_741c9e25.py": "4f52b9f0fd8ebda37cf31298ef75917ee5fa4b799b05c08738988e492e775770",
-    "tests/test_continuity_plan.py": "db85349222038a4e47a4157439c2211979e2651510183058d604359419c46046",
+    "tests/test_continuity_plan.py": "137e1d25c0c0ca8d290bf415b75fdd1fa06df18e2cb925ead8ac6ffe85a8bb0d",
     "tests/test_contribution_preflight.py": "efcf0226716cafaad9486707d8898087b2d16d23dc45a7c27b812dcf49b77f3b",
     "tests/test_dispatcher_startup.py": "8eaf66578de93268de8c2ebb03d235f908ce9e5e7098111a47602b5def0eb80e",
     "tests/test_find_directory.py": "d7de0e44f390e45c686601ff44e53a538e4552b617df705c6da19e43c310afaa",
@@ -89,5 +89,5 @@
     "tests/test_task_cards.py": "557a0f2565619e29bf1298c1d48168114dd36c63b15a78e1c18fab825b4f8f7b"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "cf469e3f862b0c1a750058ea7339348dd61f7d19"
+  "source_commit": "fbf69a5cf458da3ede0b532bbe505c43ece9c610"
 }
