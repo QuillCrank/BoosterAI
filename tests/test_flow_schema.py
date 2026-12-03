@@ -169,6 +169,20 @@ class MermaidFixtureTests(unittest.TestCase):
             with self.subTest(source=source[:30]), self.assertRaises(ValueError):
                 schema.parse_mermaid(source)
 
+    def test_initial_utf8_bom_keeps_exact_source_and_diagram_binding(self):
+        """Treat one initial encoding marker as metadata and hash the input as supplied."""
+        plain = document(["A[Start] --> B[End]"]).removeprefix("# Fixture\n\n")
+        for ending in ("\n", "\r\n", "\r"):
+            with self.subTest(ending=ending):
+                source = plain.replace("\n", ending)
+                marked = "\ufeff" + source
+                expected = schema.parse_mermaid(source)
+                expected["source_sha256"] = hashlib.sha256(marked.encode("utf-8")).hexdigest()
+                self.assertEqual(schema.parse_mermaid(marked), expected)
+        for malformed in ("# Heading\n\ufeff" + plain, "\ufeff\ufeff" + plain):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                schema.parse_mermaid(malformed)
+
     def test_markdown_fence_starts_only_after_physical_line_endings(self):
         """A separator within prose cannot start a Mermaid block."""
         source = document(["A[Start] --> B[End]"])

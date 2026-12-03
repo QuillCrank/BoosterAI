@@ -166,8 +166,9 @@ def _diagram(document):
     paragraph = False
     captured = []
     content = []
-    # Recognize CR/LF endings and retain them for hashing.
-    for line in StringIO(document, newline=""):
+    # Preserve line endings and skip only the document's initial encoding marker.
+    # The full original document still contributes to the source digest.
+    for line in StringIO(document.removeprefix("\ufeff"), newline=""):
         text = line.rstrip("\r\n")
         quote = _QUOTE_PREFIX.match(text)
         if quote_fence is not None:
