@@ -161,6 +161,34 @@ class ClaimGuardTests(unittest.TestCase):
                 self.fail('hardlinked source was accepted')
         self.assertEqual(source.read_text(encoding='utf-8'), 'preserve')
 
+    def test_blank_project_root_is_rejected_before_path_resolution(self):
+        class EmptyRoot:
+            def __fspath__(self):
+                return ''
+
+        roots = ['', EmptyRoot()]
+        if os.name == 'nt':
+            roots.append('   ')
+        with patch.object(guard, 'Path', side_effect=AssertionError('blank root reached Path')):
+            for root in roots:
+                with self.subTest(root=root), self.assertRaisesRegex(
+                        guard.UnsafeClaimError, '^project root must be a nonempty path$'):
+                    with guard.claim(root, 'blank-root'):
+                        self.fail('blank project root was accepted')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows filename rules')
+    def test_windows_invalid_names_never_create_guards(self):
+        """Reject paths Windows cannot create under either existing or missing parents."""
+        (self.project / 'existing').mkdir()
+        for parent in ('existing', 'missing'):
+            for char in '<>"|?*':
+                path = f'{parent}/part{char}.txt'
+                with self.subTest(path=path), self.assertRaisesRegex(
+                        guard.UnsafeClaimError, '^unsafe file identity$'):
+                    with guard.claim(self.project, 'bad-filename', [path]):
+                        self.fail('invalid Windows filename was accepted')
+        self.assertFalse((self.project / '_boosterAI/claim-guards').exists())
+
     def test_guard_hardlink_and_reparse_metadata_are_rejected(self):
         with guard.claim(self.project, 'guard-hardlink'):
             pass

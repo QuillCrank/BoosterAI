@@ -413,6 +413,24 @@ class TaskCardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cards.generate_cards(source)
 
+    def test_expanded_edge_budget_counts_repeated_inherited_dependency_once(self):
+        """Count each actual card dependency once at the expanded edge boundary."""
+        predecessors = [task_slice(f"prior-{index:03d}") for index in range(256)]
+        dependents = [task_slice(f"next-{index:03d}") for index in range(128)]
+        dependents[0]["depends_on"] = ["prior-000"]
+        source = {"revision": "r1", "nodes": [
+            {"id": "earlier", "depends_on": [], "slices": predecessors},
+            {"id": "later", "depends_on": ["earlier"], "slices": dependents},
+        ]}
+        bundle = cards.generate_cards(source)
+        self.assertEqual(sum(len(card["depends_on"]) for card in bundle["cards"]), 32768)
+        self.assertEqual(bundle["cards"][256]["depends_on"], [row["id"] for row in predecessors])
+        self.assertTrue(cards.validate_cards(source, bundle)["valid"])
+
+        dependents[0]["depends_on"].append("next-001")
+        with self.assertRaisesRegex(ValueError, "^expanded dependency edge limit exceeded$"):
+            cards.generate_cards(source)
+
     def test_expanded_dependency_edge_budget_rejects_before_returning_cards(self):
         """A node dependency expanding beyond the supported edge cap is invalid.
 
@@ -507,6 +525,32 @@ class TaskCardTests(unittest.TestCase):
 
 class TaskCardWindowsPathTests(unittest.TestCase):
     """Exercise declared Windows paths using only in-memory task-card data."""
+
+    def test_file_claims_compare_canonical_caseless_paths(self):
+        """Reject aliases whose case folds differ only in normalization."""
+        lower_path = "case/\u0390.txt"
+        upper_path = "case/\u03aa\u0301.txt"
+        distinct_path = "case/\u03aa.txt"
+        first = task_slice("first", owner="first", writes={lower_path: "first"})
+        second = task_slice("second", owner="second", writes={distinct_path: "second"})
+        source = {"revision": "r1", "nodes": [
+            {"id": "work", "depends_on": [], "slices": [first, second]},
+        ]}
+        bundle = cards.generate_cards(source)
+        self.assertEqual(bundle["cards"][0]["file_owners"], {lower_path: "first"})
+        self.assertEqual(bundle["cards"][1]["file_owners"], {distinct_path: "second"})
+        self.assertTrue(cards.validate_cards(source, bundle)["valid"])
+
+        second["file_owners"] = {upper_path: "second"}
+        with self.assertRaisesRegex(ValueError, "^conflicting file owners$"):
+            cards.generate_cards(source)
+        with self.assertRaisesRegex(ValueError, "^conflicting file owners$"):
+            cards.validate_cards(source, bundle)
+
+        second["file_owners"] = {}
+        second["read_files"] = [upper_path]
+        with self.assertRaisesRegex(ValueError, "^unordered declared file conflict: first, second$"):
+            cards.generate_cards(source)
 
     def test_space_padded_device_stems_are_rejected(self):
         """Reject reserved filenames and directory components in both path fields."""
@@ -608,6 +652,28 @@ class TaskCardStdinTests(unittest.TestCase):
                     invalid = data.replace(b'"r1"', token, 1)
                     self.assertEqual(self._call_with_character_limit(mode, invalid, len(invalid)),
                                      (2, {"valid": False, "error": error}))
+
+    def test_json_integer_digit_limit_has_a_fixed_error(self):
+        """Use the active digit limit for both signs without exposing its diagnostic."""
+        source = source_graph()
+        bundle = cards.generate_cards(source)
+        limit = sys.int_info.str_digits_check_threshold
+        command = [sys.executable, "-I", "-S", "-B", "-X", f"int_max_str_digits={limit}",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for mode, request in (("generate", source), ("validate", {"source": source, "bundle": bundle})):
+            data = json.dumps(request).encode("utf-8")
+            for sign in (b"", b"-"):
+                for digits, error in (
+                    (limit, "source revision must be nonempty text"),
+                    (limit + 1, "JSON integer exceeds the supported digit limit"),
+                ):
+                    with self.subTest(mode=mode, sign=sign, digits=digits):
+                        invalid = data.replace(b'"r1"', sign + b"9" * digits, 1)
+                        actual = subprocess.run([*command, mode], input=invalid, cwd=ROOT,
+                                                capture_output=True, timeout=15)
+                        self.assertEqual(actual.returncode, 2, actual.stdout + actual.stderr)
+                        self.assertEqual(actual.stderr, b"")
+                        self.assertEqual(json.loads(actual.stdout), {"valid": False, "error": error})
 
     def test_input_limit_still_counts_decoded_characters(self):
         source = source_graph()

@@ -111,9 +111,11 @@ def audit_drafts(document, bundle):
              "invalid draft bundle fields")
     for key in ("format", "source_sha256", "diagram_sha256"):
         _require(bundle[key] == expected[key], "source or draft format differs")
-    _require(isinstance(bundle["cards"], list), "draft cards must be a list")
+    submitted_cards = bundle["cards"]
+    _require(isinstance(submitted_cards, list), "draft cards must be a list")
+    _require(len(submitted_cards) <= _SCHEMA._MAX_NODES, "draft card limit exceeded")
     proposed = {}
-    for card in bundle["cards"]:
+    for card in submitted_cards:
         _require(isinstance(card, dict) and isinstance(card.get("id"), str),
                  "invalid draft card")
         _require(card["id"] not in proposed, "duplicate draft card")
@@ -288,7 +290,9 @@ def main(argv=None, *, _owned_stdout=None):
             _require(_audit_request_fits(raw, result),
                      "source and draft exceed compact audit request limit")
         else:
-            request = json.loads(raw, object_pairs_hook=_TASKS._unique_object)
+            request = json.loads(raw, object_pairs_hook=_TASKS._unique_object,
+                                 parse_float=_TASKS._parse_json_float,
+                                 parse_constant=_TASKS._reject_json_constant)
             fields = {"audit": {"document", "bundle"},
                       "preview": {"document", "transitions"},
                       "bind": {"document", "bundle", "node_id", "slices"}}[args.mode]

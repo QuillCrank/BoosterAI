@@ -56,6 +56,87 @@ class ProjectIndexReadBudgetTests(unittest.TestCase):
 
 
 class DailyLogPreconditionTests(unittest.TestCase):
+    def test_retention_planner_masks_invalid_utf8_only_on_explicit_plan(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        log = root / 'logs/2020-01-01.jsonl'
+        fault = UnicodeDecodeError('utf-8', b'\xff', 0, 1, 'invalid start byte')
+        argv = ['project_tools.py', 'plan-log-deletion', '--root', str(project)]
+        with (
+            patch.object(p, 'workspace', return_value=root),
+            patch.object(p, 'locked'),
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'iterdir', side_effect=lambda: iter((log,))),
+            patch.object(p, 'log_identity', side_effect=fault),
+        ):
+            with (
+                patch.object(sys, 'argv', argv),
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(p.main(), 0)
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(report['skipped'], [{'file': log.name, 'reason': 'invalid log record UTF-8'}])
+            self.assertEqual(report['plan']['files'], [])
+            self.assertEqual(report['deleted'], [])
+            self.assertFalse(report['approval_required'])
+            self.assertEqual(stderr.getvalue(), '')
+
+            for options in ({}, {'redact_io_errors': True}):
+                with self.subTest(options=options):
+                    _, skipped = p.deletion_plan(root, p.utc_now(), **options)
+                    self.assertEqual(skipped, [{'file': log.name, 'reason': str(fault)}])
+
+    def test_retention_planner_masks_json_syntax_only_on_explicit_plan(self):
+        root = Path('selected-workspace')
+        log = root / 'logs/2000-01-01.jsonl'
+        fault = json.JSONDecodeError('fixture decoder diagnostic', '{"field":}', 9)
+        timestamp = dt.datetime(2026, 11, 27, tzinfo=dt.timezone.utc)
+
+        with (
+            patch.object(p, 'safe', side_effect=lambda parent, name: parent / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'iterdir', side_effect=lambda: iter((log,))),
+            patch.object(p, 'log_identity', side_effect=fault),
+        ):
+            for options, reason in (
+                ({'redact_decode_errors': True}, 'invalid log record JSON'),
+                ({}, str(fault)),
+                ({'redact_io_errors': True}, str(fault)),
+            ):
+                with self.subTest(options=options):
+                    plan, skipped = p.deletion_plan(root, timestamp, **options)
+                    self.assertEqual(plan['files'], [])
+                    self.assertEqual(skipped, [{'file': log.name, 'reason': reason}])
+
+    def test_retention_planner_reports_overdeep_json_and_keeps_other_records(self):
+        root = Path('selected-workspace')
+        malformed = root / 'logs/2000-01-01.jsonl'
+        valid = root / 'logs/2000-01-02.jsonl'
+        eligible = {'path': 'logs/' + valid.name}
+        timestamp = dt.datetime(2026, 11, 27, tzinfo=dt.timezone.utc)
+
+        def read_record(_root, relative, _cutoff):
+            if relative == 'logs/' + malformed.name:
+                raise RecursionError('fixture-private-decoder-detail')
+            return eligible
+
+        with (
+            patch.object(p, 'safe', side_effect=lambda parent, name: parent / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'iterdir', side_effect=lambda: iter((malformed, valid))),
+            patch.object(p, 'log_identity', side_effect=read_record),
+        ):
+            plan, skipped = p.deletion_plan(root, timestamp, redact_decode_errors=True)
+            self.assertEqual(plan['files'], [eligible])
+            self.assertEqual(skipped, [{
+                'file': malformed.name, 'reason': 'log record JSON nesting is too deep',
+            }])
+            for options in ({}, {'redact_io_errors': True}):
+                with self.subTest(options=options), self.assertRaises(RecursionError):
+                    p.deletion_plan(root, timestamp, **options)
+
     def test_retention_planner_masks_only_selected_io_diagnostics(self):
         project = Path('selected-project')
         root = project / '_boosterAI'
@@ -115,6 +196,108 @@ class DailyLogPreconditionTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), json.dumps({'error': reason}) + '\n')
                 self.assertEqual(stderr.getvalue(), '')
 
+    def test_log_non_file_daily_target_rejects_before_read_or_retention(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(p, 'workspace', return_value=root),
+            patch.object(p, 'utc_now', return_value=now),
+            patch.object(p, 'locked'),
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'mkdir'),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'is_file', autospec=True, return_value=False) as is_file,
+            patch.object(Path, 'read_bytes') as read_daily,
+            patch.object(p, 'deletion_plan') as plan,
+            patch.object(Path, 'open') as append,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(p.main(), 1)
+            is_file.assert_called_once_with(today)
+            read_daily.assert_not_called()
+            plan.assert_not_called()
+            append.assert_not_called()
+
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'existing daily file is not owned log'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
+    def test_log_invalid_daily_record_rejects_before_retention_or_append(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        for name, previous in (('invalid UTF-8', b'\xff\n'), ('invalid JSON', b'{"format":\n')):
+            with self.subTest(name=name):
+                with (
+                    patch.object(sys, 'argv', argv),
+                    patch.object(p, 'workspace', return_value=root),
+                    patch.object(p, 'utc_now', return_value=now),
+                    patch.object(p, 'locked'),
+                    patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+                    patch.object(Path, 'mkdir'),
+                    patch.object(Path, 'exists', return_value=True),
+                    patch.object(Path, 'is_file', return_value=True),
+                    patch.object(Path, 'read_bytes', autospec=True, return_value=previous) as read_daily,
+                    patch.object(p, 'deletion_plan') as plan,
+                    patch.object(Path, 'open') as append,
+                    redirect_stdout(StringIO()) as stdout,
+                    redirect_stderr(StringIO()) as stderr,
+                ):
+                    self.assertEqual(p.main(), 1)
+                    read_daily.assert_called_once_with(today)
+                    plan.assert_not_called()
+                    append.assert_not_called()
+
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': 'existing daily file is not owned log'}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
+    def test_log_retention_io_failure_does_not_open_daily_log_for_append(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        previous = b'{"format":"boosterai-log-v2"}'
+        fault = OSError(5, 'synthetic scan failure', 'fixture-path')
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        for exists in (False, True):
+            with (
+                self.subTest(existing_log=exists),
+                patch.object(sys, 'argv', argv),
+                patch.object(p, 'workspace', return_value=root),
+                patch.object(p, 'utc_now', return_value=now),
+                patch.object(p, 'locked') as acquire_lock,
+                patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+                patch.object(Path, 'mkdir'),
+                patch.object(Path, 'exists', return_value=exists),
+                patch.object(Path, 'is_file', return_value=True),
+                patch.object(Path, 'read_bytes', autospec=True, return_value=previous) as read_daily,
+                patch.object(Path, 'open') as append,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                def fail_scan(*_args, **_kwargs):
+                    acquire_lock.return_value.__enter__.assert_called_once_with()
+                    acquire_lock.return_value.__exit__.assert_not_called()
+                    if exists:
+                        read_daily.assert_called_once_with(today)
+                    else:
+                        read_daily.assert_not_called()
+                    append.assert_not_called()
+                    raise fault
+
+                with patch.object(p, 'deletion_plan', side_effect=fail_scan) as plan:
+                    self.assertEqual(p.main(), 1)
+                plan.assert_called_once_with(root, now, redact_io_errors=True)
+                append.assert_not_called()
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': 'log retention plan unavailable'}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_log_existing_daily_read_error_rejects_before_retention_or_append(self):
         project = Path('selected-project')
         root = project / '_boosterAI'
@@ -130,6 +313,7 @@ class DailyLogPreconditionTests(unittest.TestCase):
             patch.object(p, 'safe', side_effect=lambda base, name: base / name),
             patch.object(Path, 'mkdir'),
             patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'is_file', return_value=True),
             patch.object(Path, 'read_bytes', autospec=True) as read_daily,
             patch.object(p, 'deletion_plan') as plan,
             patch.object(Path, 'open') as append,

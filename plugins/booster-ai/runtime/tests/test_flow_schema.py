@@ -101,6 +101,14 @@ class MermaidFixtureTests(unittest.TestCase):
         self.assertEqual(schema.parse_mermaid(crlf)["source_sha256"], hashlib.sha256(crlf.encode()).hexdigest())
         self.assertNotEqual(schema.parse_mermaid(crlf)["diagram_sha256"], first["diagram_sha256"])
 
+    def test_isolated_surrogates_have_a_fixed_document_error(self):
+        """Reject invalid scalar values in both Mermaid and surrounding Markdown."""
+        source = document(["A[Read] --> B[Done]"])
+        for malformed in (source.replace("Read", "Read\ud800"), source + "\udfff"):
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(ValueError, "^invalid Unicode in Markdown document$"):
+                    schema.parse_mermaid(malformed)
+
     def test_undefined_or_redefined_nodes_are_rejected(self):
         """Every referenced ID has one explicit, noncontradictory definition."""
         examples = [
@@ -160,6 +168,20 @@ class MermaidFixtureTests(unittest.TestCase):
         for source in examples:
             with self.subTest(source=source[:30]), self.assertRaises(ValueError):
                 schema.parse_mermaid(source)
+
+    def test_initial_utf8_bom_keeps_exact_source_and_diagram_binding(self):
+        """Treat one initial encoding marker as metadata and hash the input as supplied."""
+        plain = document(["A[Start] --> B[End]"]).removeprefix("# Fixture\n\n")
+        for ending in ("\n", "\r\n", "\r"):
+            with self.subTest(ending=ending):
+                source = plain.replace("\n", ending)
+                marked = "\ufeff" + source
+                expected = schema.parse_mermaid(source)
+                expected["source_sha256"] = hashlib.sha256(marked.encode("utf-8")).hexdigest()
+                self.assertEqual(schema.parse_mermaid(marked), expected)
+        for malformed in ("# Heading\n\ufeff" + plain, "\ufeff\ufeff" + plain):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                schema.parse_mermaid(malformed)
 
     def test_markdown_fence_starts_only_after_physical_line_endings(self):
         """A separator within prose cannot start a Mermaid block."""

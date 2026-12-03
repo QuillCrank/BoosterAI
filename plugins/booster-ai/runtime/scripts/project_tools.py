@@ -232,7 +232,7 @@ def log_identity(root, relative, cutoff):
     return {'path':relative,'sha256':hashlib.sha256(content).hexdigest(),'size':info.st_size,'mtime_ns':info.st_mtime_ns,'device':info.st_dev,'inode':info.st_ino}
 
 
-def deletion_plan(root, timestamp, *, redact_io_errors=False):
+def deletion_plan(root, timestamp, *, redact_io_errors=False, redact_decode_errors=False):
     cutoff=timestamp-dt.timedelta(days=7)
     files,skipped=[],[]
     logs=safe(root,'logs')
@@ -245,6 +245,16 @@ def deletion_plan(root, timestamp, *, redact_io_errors=False):
             except OSError as error:
                 reason = 'log record unreadable' if redact_io_errors else str(error)
                 skipped.append({'file':candidate.name,'reason':reason})
+            except UnicodeDecodeError as error:
+                reason = 'invalid log record UTF-8' if redact_decode_errors else str(error)
+                skipped.append({'file': candidate.name, 'reason': reason})
+            except json.JSONDecodeError as error:
+                reason = 'invalid log record JSON' if redact_decode_errors else str(error)
+                skipped.append({'file': candidate.name, 'reason': reason})
+            except RecursionError:
+                if not redact_decode_errors:
+                    raise
+                skipped.append({'file': candidate.name, 'reason': 'log record JSON nesting is too deep'})
             except (ValueError,TypeError) as error:skipped.append({'file':candidate.name,'reason':str(error)})
     plan={'action':'delete-owned-expired-logs','workspace':str(root),'created_at':timestamp.isoformat(),'cutoff_exclusive':cutoff.isoformat(),'files':files}
     return plan,skipped
@@ -254,7 +264,7 @@ def plan_fingerprint(plan):
     return hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
-def plan_logs(project, now=None, *, redact_io_errors=False):
+def plan_logs(project, now=None, *, redact_io_errors=False, redact_decode_errors=False):
     try:
         root = workspace(project)
     except OSError:
@@ -264,7 +274,10 @@ def plan_logs(project, now=None, *, redact_io_errors=False):
     # Keep the lock's own refusal diagnostics outside the read-only scan boundary.
     with locked(root):
         try:
-            plan, skipped = deletion_plan(root, utc_now(now), redact_io_errors=redact_io_errors)
+            plan, skipped = deletion_plan(
+                root, utc_now(now), redact_io_errors=redact_io_errors,
+                redact_decode_errors=redact_decode_errors,
+            )
         except OSError:
             if not redact_io_errors:
                 raise
@@ -332,18 +345,23 @@ def log_event(project, summary, status='work', evidence=None, now=None):
         today=safe(root,'logs/'+timestamp.date().isoformat()+'.jsonl')
         separator=b''
         if today.exists():
+            require(today.is_file(),'existing daily file is not owned log')
             try:
                 previous=today.read_bytes()
             except OSError:
                 raise ValueError('existing daily log unreadable') from None
             try:
                 rows = _read_log_rows(previous)
-            except _StrictLogJSONError:
+            except (_StrictLogJSONError, UnicodeDecodeError, json.JSONDecodeError):
                 raise ValueError('existing daily file is not owned log') from None
             require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'existing daily file is not owned log')
             if not previous.endswith(b'\n'):separator=b'\n'
+        # A failed retention scan must leave the daily status unchanged.
+        try:
+            plan,skipped=deletion_plan(root,timestamp,redact_io_errors=True)
+        except OSError:
+            raise ValueError('log retention plan unavailable') from None
         with today.open('ab') as stream:stream.write(separator+(json.dumps(entry,ensure_ascii=True)+'\n').encode('utf-8'))
-        plan,skipped=deletion_plan(root,timestamp)
     return {'log':today.relative_to(root).as_posix(),'retention_target_days':7,'plan':plan,'fingerprint':plan_fingerprint(plan),'skipped':skipped,'deleted':[],'quarantined':False,'retention_status':'NOT_DELETED_APPROVAL_REQUIRED' if plan['files'] else 'WITHIN_RETENTION','summary_recorded':False,'evidence_reference_recorded':False,'evidence_hash_recorded':False,'evidence_presence_checked':evidence_present,'evidence_authenticated':False}
 
 def helper_suffixes(root):
@@ -808,7 +826,20 @@ def archive_example(repository, source, review):
     base=repository_root(repository)
     code_path,review_path=safe(base,source),safe(base,review)
     require(code_path.is_file() and review_path.is_file(),'candidate and review must exist')
-    data=json.loads(review_path.read_text(encoding='utf-8'))
+
+    def unique_review_object(pairs):
+        """Build a review object only when its decoded keys are unique."""
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate archive review field')
+            result[key] = value
+        return result
+
+    data = json.loads(
+        review_path.read_text(encoding='utf-8'),
+        object_pairs_hook=unique_review_object,
+        parse_constant=profile.reject_non_finite_number,
+    )
     require(isinstance(data,dict),'review must be object')
     gates=('rights_confirmed','privacy_reviewed','generalized','security_reviewed','real_test_verified')
     reasons=[key for key in gates if data.get(key) is not True]
@@ -971,7 +1002,9 @@ def project_index_path(value, kind):
     require(isinstance(value, str) and value and '\\' not in value and ':' not in value,
             'invalid project index path')
     parts=value.split('/')
-    require(all(part not in ('', '.', '..') and not any(ord(ch)<32 for ch in part) for part in parts),
+    require(all(part not in ('', '.', '..') and
+                not any(ord(ch) < 32 or '\ud800' <= ch <= '\udfff' for ch in part)
+                for part in parts),
             'invalid project index path')
     require(kind in PROJECT_INDEX_KINDS, 'invalid project index kind')
     normalized=[os.path.normcase(part) for part in parts]
@@ -1265,7 +1298,8 @@ def main():
     purge=sub.add_parser('purge-logs');purge.add_argument('--root',required=True);purge.add_argument('--plan',required=True);purge.add_argument('--approval')
     args=parser.parse_args()
     try:
-        if args.command=='plan-log-deletion':result=plan_logs(args.root,redact_io_errors=True)
+        if args.command == 'plan-log-deletion':
+            result = plan_logs(args.root, redact_io_errors=True, redact_decode_errors=True)
         elif args.command=='purge-logs':
             root=workspace(args.root)
             plan=json.loads(safe(root,args.plan).read_text(encoding='utf-8'))

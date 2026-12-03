@@ -166,8 +166,9 @@ def _diagram(document):
     paragraph = False
     captured = []
     content = []
-    # Recognize CR/LF endings and retain them for hashing.
-    for line in StringIO(document, newline=""):
+    # Preserve line endings and skip only the document's initial encoding marker.
+    # The full original document still contributes to the source digest.
+    for line in StringIO(document.removeprefix("\ufeff"), newline=""):
         text = line.rstrip("\r\n")
         quote = _QUOTE_PREFIX.match(text)
         if quote_fence is not None:
@@ -385,6 +386,10 @@ def parse_mermaid(document):
     authorization, or successful test evidence.
     """
     diagram = _diagram(document)
+    try:
+        source_sha256 = hashlib.sha256(document.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError:
+        raise ValueError("invalid Unicode in Markdown document") from None
     # Keep statement boundaries limited to physical CR/LF line endings.
     _require(re.search(r"[\v\f\x1c-\x1e\x85\u2028\u2029]", diagram) is None,
              "unsupported Mermaid line separator")
@@ -438,7 +443,7 @@ def parse_mermaid(document):
     ordered_edges = sorted(edges, key=lambda edge: (edge["from"], edge["to"], edge["label"] or ""))
     return {
         "format": "boosterai-mermaid-td-v1",
-        "source_sha256": hashlib.sha256(document.encode("utf-8")).hexdigest(),
+        "source_sha256": source_sha256,
         "diagram_sha256": hashlib.sha256(diagram.encode("utf-8")).hexdigest(),
         "nodes": nodes,
         "edges": ordered_edges,

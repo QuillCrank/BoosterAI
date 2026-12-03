@@ -66,12 +66,18 @@ def _plain(info, kind):
 def _root(project):
     """Resolve an existing project directory after checking its ancestors.
 
-    Args: project is a path to the project root.
+    Args: project is a nonempty path to the project root. On Windows, an
+        all-space string is also rejected before resolving the directory.
     Returns: An absolute, resolved Path for that directory.
-    Raises: UnsafeClaimError for observed links or invalid types; filesystem errors
-        such as missing paths or access denial propagate. Checks are not atomic.
+    Raises: UnsafeClaimError for a blank path, observed links or invalid filesystem
+        types. Filesystem errors such as missing paths or access denial propagate.
+        Checks are not atomic.
     """
-    base = Path(project).absolute()
+    value = os.fspath(project)
+    if isinstance(value, str):
+        _check(bool(value.rstrip(' ') if os.name == 'nt' else value),
+               'project root must be a nonempty path')
+    base = Path(value).absolute()
     for component in (base, *base.parents):
         _plain(component.lstat(), 'directory')
     resolved = base.resolve(strict=True)
@@ -117,6 +123,8 @@ def _file_key(base, relative):
     _check(isinstance(value, str) and 0 < len(value) <= 4096, 'invalid file identity')
     _check('\\' not in value and ':' not in value and not value.startswith('/'),
            'file identity must be project-relative with forward slashes')
+    if os.name == 'nt':
+        _check(not any(char in value for char in '<>"|?*'), 'unsafe file identity')
     parts = value.split('/')
     _check(all(part not in ('', '.', '..') and not part.endswith(('.', ' '))
                and not _RESERVED.fullmatch(part)

@@ -7,10 +7,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from repo_temp import workspace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,25 +97,14 @@ class PlanTests(unittest.TestCase):
 
     def test_validate_cli_rejects_nonstandard_json_number_literals(self):
         plan_path = ROOT / 'virtual-plan.json'
-        original_read_text = Path.read_text
         plan_prefix = json.dumps(plan())[:-1] + ', "metadata": '
 
         def validate_metadata(metadata):
-            reads = []
-
-            def read_text(path, encoding=None, errors=None):
-                if path != plan_path:
-                    return original_read_text(path, encoding=encoding, errors=errors)
-                reads.append(path)
-                self.assertEqual(encoding, 'utf-8-sig')
-                self.assertIn(errors, (None, 'strict'))
-                return plan_prefix + metadata + '}'
-
             with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-                  patch.object(Path, 'read_text', read_text),
+                  patch.object(b, '_read_plan_text', return_value=plan_prefix + metadata + '}') as read,
                   redirect_stdout(io.StringIO()) as stdout):
                 status = b.main()
-            self.assertEqual(reads, [plan_path])
+            read.assert_called_once_with(plan_path)
             return status, json.loads(stdout.getvalue())
 
         for literal in ('NaN', 'Infinity', '-Infinity'):
@@ -126,19 +117,49 @@ class PlanTests(unittest.TestCase):
         duplicate = r'{"value": 1, "v\u0061lue": 2}'
         self.assertEqual(validate_metadata(duplicate), (1, {'error': 'duplicate JSON object key'}))
 
+    def test_validate_cli_reports_integer_digit_limit(self):
+        get_limit = getattr(sys, 'get_int_max_str_digits', None)
+        if get_limit is None or not get_limit():
+            self.skipTest('Python integer conversion limit is unavailable or disabled')
+
+        digits = '9' * get_limit()
+        overflow = digits + '9'
+        valid = {'valid': True, 'ready': ['a'], 'evidence_authenticated': False}
+        error = {'error': 'JSON integer exceeds the supported digit limit'}
+        cases = (
+            (digits, 0, valid),
+            ('-' + digits, 0, valid),
+            (json.dumps(overflow), 0, valid),
+            (json.dumps("-" + overflow), 0, valid),
+            (overflow, 1, error),
+            ('{"values": [-' + overflow + ']}', 1, error),
+        )
+        plan_path = ROOT / 'virtual-plan.json'
+        plan_prefix = json.dumps(plan())[:-1] + ', "metadata": '
+        for index, (token, expected_exit, expected_output) in enumerate(cases):
+            with (self.subTest(case=index),
+                  patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
+                  patch.object(b, '_read_plan_text', return_value=plan_prefix + token + '}') as read,
+                  redirect_stdout(io.StringIO()) as stdout,
+                  redirect_stderr(io.StringIO()) as stderr):
+                status = b.main()
+                read.assert_called_once_with(plan_path)
+                self.assertEqual((status, json.loads(stdout.getvalue())), (expected_exit, expected_output))
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_validate_cli_reports_unreadable_plan(self):
         plan_path = ROOT / 'virtual-plan.json'
         for read_error in (FileNotFoundError('private missing path'), PermissionError('private directory detail')):
             with (self.subTest(error=type(read_error).__name__),
                   patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-                  patch.object(Path, 'read_text', autospec=True, side_effect=read_error) as read,
+                  patch.object(Path, 'open', autospec=True, side_effect=read_error) as open_plan,
                   patch.object(b.json, 'loads') as decode,
                   patch.object(b, 'validate') as validate,
                   redirect_stdout(io.StringIO()) as stdout,
                   redirect_stderr(io.StringIO()) as stderr):
                 status = b.main()
 
-            read.assert_called_once_with(plan_path, encoding='utf-8-sig')
+            open_plan.assert_called_once_with(plan_path, 'rb')
             decode.assert_not_called()
             validate.assert_not_called()
             self.assertEqual(status, 1)
@@ -149,40 +170,114 @@ class PlanTests(unittest.TestCase):
         plan_path = ROOT / 'virtual-plan.json'
         plan_json = json.dumps(plan())
         with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-              patch.object(b, 'Path') as path,
+              patch.object(b, '_read_plan_text', return_value=plan_json) as read,
               patch.object(b.json, 'loads', side_effect=RecursionError('decoder detail')) as decode,
               redirect_stdout(io.StringIO()) as stdout,
               redirect_stderr(io.StringIO()) as stderr):
-            path.return_value.read_text.return_value = plan_json
             status = b.main()
 
+        read.assert_called_once_with(plan_path)
         decode.assert_called_once()
         self.assertEqual(decode.call_args.args[0], plan_json)
         self.assertEqual(status, 1)
         self.assertEqual(json.loads(stdout.getvalue()), {'error': 'plan JSON nesting is too deep'})
         self.assertEqual(stderr.getvalue(), '')
 
+    def test_incomplete_plan_read_stops_before_json_parsing(self):
+        """Reject an early EOF even when descriptor metadata stays the same."""
+        plan_path = ROOT / 'virtual-plan.json'
+        document = json.dumps(plan()).encode('utf-8')
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG, st_size=len(document) + 1, st_mtime_ns=1)
+
+        class PlanStream(io.BytesIO):
+            @property
+            def raw(self):
+                return self
+
+            def fileno(self):
+                return 17
+
+        stream = PlanStream(document)
+        with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
+              patch.object(Path, 'open', autospec=True, return_value=stream) as open_plan,
+              patch.object(stream, 'read', wraps=stream.read) as read,
+              patch.object(b.os, 'fstat', return_value=metadata),
+              patch.object(b.json, 'loads') as decode,
+              redirect_stdout(io.StringIO()) as stdout,
+              redirect_stderr(io.StringIO()) as stderr):
+            status = b.main()
+        open_plan.assert_called_once_with(plan_path, 'rb')
+        self.assertEqual([c.args for c in read.call_args_list], [(len(document) + 2,), (2,)])
+        decode.assert_not_called()
+        self.assertEqual((status, json.loads(stdout.getvalue()), stderr.getvalue()),
+                         (1, {'error': 'plan file changed while reading'}, ''))
+
+
+    def test_growing_plan_does_not_read_past_opening_size_plus_one(self):
+        """The actual file descriptor never advances past the single growth byte."""
+        path = workspace(self) / 'growing-plan.json'
+        document = json.dumps(plan()).encode('utf-8')
+        addition = b' ' * (512 * 1024)
+        path.write_bytes(document)
+        fstat = os.fstat
+        offsets = []
+
+        def observe(descriptor):
+            info = fstat(descriptor)
+            offsets.append(os.lseek(descriptor, 0, os.SEEK_CUR))
+            if len(offsets) == 1:
+                with path.open('ab') as growing:
+                    growing.write(addition)
+            return info
+
+        with patch.object(b.os, 'fstat', side_effect=observe):
+            with self.assertRaisesRegex(ValueError, '^plan file changed while reading$'):
+                b._read_plan_text(path)
+        self.assertEqual(offsets, [0, len(document) + 1])
+        self.assertEqual(path.read_bytes(), document + addition)
+
+
 class SelfCheckDuplicateRoutingTests(unittest.TestCase):
     """Exercise the actual source checker without a workspace fixture."""
 
     def _check_with_text(self, document, text):
-        original_read_text = Path.read_text
+        read_document = b._read_complete_text
         overlaid = []
 
-        def read_text(path, *args, **kwargs):
+        def overlay(path, encoding, changed_message):
+            raw, decoded, opened = read_document(path, encoding, changed_message)
             if path == document:
                 overlaid.append(path)
-                return text
-            return original_read_text(path, *args, **kwargs)
+                # Route tests deliberately supply the parser with specific line endings.
+                return text.encode(encoding), text, opened
+            return raw, decoded, opened
 
         argv = ['booster.py', 'self-check', '--root', str(ROOT)]
         with (patch.object(sys, 'argv', argv),
-              patch.object(Path, 'read_text', read_text),
+              patch.object(b, '_read_complete_text', overlay),
               redirect_stdout(io.StringIO()) as stdout):
             status = b.main()
 
         self.assertEqual(overlaid, [document])
-        return status, json.loads(stdout.getvalue())
+        report = json.loads(stdout.getvalue())
+        if status == 0:
+            canonical = ROOT / 'SKILL.md'
+            raw = text.encode('utf-8') if document == canonical else canonical.read_bytes()
+            expected_hash = hashlib.sha256(raw).hexdigest()
+            self.assertEqual(report.pop('canonical_source_sha256'), expected_hash)
+            self.assertEqual(report.pop('registration_target_sha256'), expected_hash)
+        return status, report
+
+    def test_self_check_hashes_the_bounded_canonical_observation(self):
+        canonical = ROOT / 'SKILL.md'
+        registration = ROOT / '.agents/skills/booster-ai/SKILL.md'
+        expected_hash = hashlib.sha256(canonical.read_bytes()).hexdigest()
+        with (patch.object(b, 'digest', side_effect=AssertionError('unexpected second read')),
+              patch.object(b, '_read_complete_text', wraps=b._read_complete_text) as read):
+            report = b.self_check(ROOT)
+        self.assertEqual([entry.args[0] for entry in read.call_args_list], [canonical, registration])
+        self.assertEqual(report['canonical_source_sha256'], expected_hash)
+        self.assertEqual(report['registration_target_sha256'], expected_hash)
 
     def _check_bundled_links(self, *targets):
         links = '\n'.join(f'[Workflow]({target})' for target in targets)
@@ -264,6 +359,105 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
             for label in valid_labels:
                 with self.subTest(target=target, label=label):
                     self.assertEqual(check(f'[{label}]({target})'), expected)
+
+    def test_uri_autolinks_do_not_supply_or_duplicate_routes(self):
+        target = 'references/operating-algorithm.md'
+        visible = f'[Workflow]({target})'
+        hidden = f'<https://example.test/[Workflow]({target})>'
+        self.assertEqual(self._check_bundled_body(hidden), (1, {'error': 'no bundled references'}))
+        status, report = self._check_bundled_body(f'{hidden} {visible}')
+        self.assertEqual((status, report['references_checked']), (0, [target]))
+
+        canonical = '[Canonical](../../../SKILL.md)'
+        hidden_canonical = f'<custom+scheme:example/{canonical}>'
+        self.assertEqual(self._check_registration_body(hidden_canonical),
+                         (1, {'error': 'Codex registration is missing its canonical skill link'}))
+        status, report = self._check_registration_body(f'{hidden_canonical} {canonical}')
+        self.assertEqual((status, report['codex_repo_registration']), (0, 'present_valid'))
+
+        path = 'references/example<xx:marker>.md'
+        self.assertEqual(b.plain_link_targets(f'[Workflow]({path})', r'\]\((references/[^)]+)\)'),
+                         [path])
+
+    def test_uri_autolink_boundaries_leave_non_uri_text_visible(self):
+        path = 'references/operating-algorithm.md'
+        link = f'[Workflow]({path})'
+        target = r'\]\((references/[^)]+)\)'
+        for body in (f'<https://example.test/{link}', f'<https://example.test/ {link}>',
+                     f'<x:example/{link}>', f'<{"x" * 33}:example/{link}>',
+                     rf'\<https://example.test/{link}>'):
+            with self.subTest(body=body):
+                self.assertEqual(b.plain_link_targets(body, target), [path])
+        code_span = chr(96) + 'literal' + chr(96)
+        for body in (f'<{"x" * 32}:example/{link}>',
+                     f'<https://example.test/{code_span}/{link}>',
+                     rf'\\<https://example.test/{link}>'):
+            with self.subTest(body=body):
+                self.assertEqual(b.plain_link_targets(body, target), [])
+        self.assertEqual(b.plain_link_targets(f'[Outer <xx:example/[marker]>]({path})', target),
+                         [path])
+
+    def test_uri_like_bare_destination_resumes_at_its_actual_end(self):
+        prefix = '[Extra](other<xx:marker.md)'
+        canonical = '[Canonical](../../../SKILL.md)'
+        self.assertEqual(self._check_registration_body(prefix + canonical + '>')[0], 0)
+        code_span = chr(96) + canonical + chr(96)
+        self.assertEqual(self._check_registration_body(prefix + code_span + '> ' + canonical)[0], 0)
+        backtick = chr(96)
+        for prefix in ('[Extra](other<xx:marker>' + backtick + 'z)',
+                       '[Extra](other<xx:marker' + backtick + 'z)'):
+            with self.subTest(prefix=prefix):
+                body = prefix + canonical + backtick + ('>' if 'marker>' not in prefix else '') + ' ' + canonical
+                self.assertEqual(self._check_registration_body(body)[0], 0)
+
+
+    def test_uri_like_destination_does_not_override_inline_code(self):
+        target = 'references/operating-algorithm.md'
+        code = chr(96) * 2 + 'literal' + chr(96) * 2
+        visible = f'[Workflow]({target})'
+        ignored = f'[Ignored](references/example<xx:{code}>.md)'
+        status, report = self._check_bundled_body(f'{visible} {ignored}')
+        self.assertEqual((status, report['references_checked']), (0, [target]))
+
+
+    def test_single_line_top_level_reference_titles_do_not_supply_or_duplicate_routes(self):
+        routes = (
+            (self._check_bundled_body, 'references/operating-algorithm.md',
+             'no bundled references', 'duplicate bundled resource: references/operating-algorithm.md'),
+            (self._check_registration_body, '../../../SKILL.md',
+             'Codex registration is missing its canonical skill link',
+             'Codex registration repeats its canonical skill link'),
+        )
+        for check, target, missing, duplicate in routes:
+            link = f'[Guide]({target})'
+            definition = f'[note]: inert.txt "{link}"'
+            valid = check(link)
+            self.assertEqual(valid[0], 0)
+            ignored = (1, {'error': missing})
+            repeated = (1, {'error': duplicate})
+            boundary_label = r'\!' * 499 + 'x'
+            excess_label = r'\!' * 500
+            cases = (
+                ('label at limit', f'[{boundary_label}]: inert.txt "{link}"', ignored),
+                ('label over limit', f'[{excess_label}]: inert.txt "{link}"', valid),
+                ('title only', definition, ignored),
+                ('visible plus title', f'{definition}\n\n{link}', valid),
+                ('consecutive definitions', f'[first]: inert.txt\n{definition}', ignored),
+                ('after heading', f'## Intro\n{definition}', ignored),
+                ('after blank', f'Intro.\n\n   {definition}', ignored),
+                ('balanced destination', f"[note]: dir(a) '{link}'", ignored),
+                ('escaped angle destination', rf'[note]: <dir\>name> "{link}"', ignored),
+                ('escaped title quote', rf'[note]: inert.txt "escaped \" {link}"', ignored),
+                ('malformed title', definition[:-1], valid),
+                ('malformed destination', f'[note]: dir(a "{link}"', valid),
+                ('blank label', f'[   ]: inert.txt "{link}"', valid),
+                ('paragraph continuation', f'Intro.\n{definition}', valid),
+                ('genuine duplicate', f'{link}\n\n{link}', repeated),
+            )
+            for case, body, expected in cases:
+                for newline in ('\n', '\r\n'):
+                    with self.subTest(target=target, case=case, newline=newline):
+                        self.assertEqual(check(body.replace('\n', newline)), expected)
 
     def test_malformed_destinations_do_not_hide_or_add_routes(self):
         routes = (
@@ -932,6 +1126,38 @@ class SelfCheckRootCliTests(unittest.TestCase):
                 self.assertNotIn(first, output)
                 self.assertNotIn(second, output)
 
+    def test_abbreviated_or_unknown_options_stop_before_self_check(self):
+        marker = 'synthetic-private-option'
+        cases = (
+            ['--roo', marker],
+            [f'--roo={marker}'],
+            ['--root', 'selected package', f'--unexpected={marker}'],
+            [f'--help={marker}'],
+            [f'-h{marker}'],
+            ['--root'],
+            [f'--unexpected={marker}', '--help'],
+        )
+        for options in cases:
+            with (
+                self.subTest(options=options),
+                patch.object(sys, 'argv', ['booster.py', 'self-check', *options]),
+                patch.object(b, 'self_check', return_value={'valid': True}) as check,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    b.main()
+                self.assertEqual(error.exception.code, 2)
+                check.assert_not_called()
+                self.assertEqual(stdout.getvalue(), '')
+                output = stderr.getvalue()
+                self.assertEqual(
+                    output.partition('error:')[2].strip(),
+                    'unrecognized arguments. Use --help for usage.',
+                )
+                self.assertNotIn(marker, output)
+
+
 class SchemaStatusRootCliTests(unittest.TestCase):
     """Exercise schema-status argument selection without a workspace fixture."""
 
@@ -981,6 +1207,40 @@ class SchemaStatusRootCliTests(unittest.TestCase):
 
 
 class SchemaStatusReadCliTests(unittest.TestCase):
+    def test_schema_input_read_error_identifies_the_failed_digest(self):
+        root = Path('selected-project')
+        provenance = '_boosterAI/algorithm.provenance.json'
+        source = 'source/algorithm-origin.md'
+        working = '_boosterAI/algorithm.md'
+        recorded = 'a' * 64
+        record = json.dumps({'source': source, 'source_sha256': recorded})
+        argv = ['booster.py', 'schema-status', '--root', str(root)]
+        cases = (
+            ((FileNotFoundError(2, 'private source detail', str(root / source)),),
+             (source,), 'schema source unreadable'),
+            ((recorded, PermissionError(13, 'private working detail', str(root / working))),
+             (source, working), 'schema working copy unreadable'),
+        )
+        for effects, paths, diagnostic in cases:
+            with (
+                self.subTest(diagnostic=diagnostic),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, 'checked_root', return_value=root),
+                patch.object(b, 'checked', side_effect=lambda base, name: base / name) as checked,
+                patch.object(Path, 'read_text', autospec=True, return_value=record) as read_provenance,
+                patch.object(b, '_schema_status_digest', side_effect=effects) as digest,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                self.assertEqual([item.args for item in checked.call_args_list],
+                                 [(root, provenance), (root, source), (root, working)])
+                read_provenance.assert_called_once_with(root / provenance, encoding='utf-8')
+                self.assertEqual([item.args for item in digest.call_args_list],
+                                 [(root / path, label) for path, label in zip(paths, ('source', 'working copy'))])
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': diagnostic}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_incomplete_schema_reads_are_rejected(self):
         root = workspace(self)
         source = root / 'fixture-schema.md'
@@ -1287,7 +1547,8 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):b.partials_init(self.root/'absent')
         owned=self.root/'_boosterAI';owned.mkdir()
         collision=owned/'_partials';collision.write_text('do not overwrite')
-        with self.assertRaises(OSError):b.partials_init(self.root)
+        with self.assertRaisesRegex(ValueError, r'\Apartials path is not a directory\Z'):
+            b.partials_init(self.root)
         self.assertEqual(collision.read_text(),'do not overwrite')
     def test_workspace_real_cli_and_preservation(self):
         source=self.root/'existing-schema.md';source.write_text('# Existing schema\nunchanged source')
@@ -1384,6 +1645,191 @@ class CollectorTests(unittest.TestCase):
         p=self.root/'plan.json';p.write_text(json.dumps(plan()))
         result=subprocess.run([sys.executable,'-B',str(ROOT/'scripts/booster.py'),'validate',str(p)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout);self.assertTrue(json.loads(result.stdout)['valid'])
+
+
+class PartialsInitPathKindCliTests(unittest.TestCase):
+    def test_non_directory_partials_path_stops_before_writes(self):
+        root = Path('selected-project')
+        partials = root / '_boosterAI/_partials'
+        cases = (('partials-init', []), ('workspace-init', ['--create-records']))
+        for command, options in cases:
+            argv = ['booster.py', command, '--root', str(root), *options]
+            with (
+                self.subTest(command=command),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, 'checked_root', return_value=root),
+                patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+                patch.object(Path, 'lstat', side_effect=FileNotFoundError),
+                patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == partials),
+                patch.object(Path, 'is_dir', autospec=True, return_value=False) as is_dir,
+                patch.object(Path, 'mkdir') as mkdir,
+                patch.object(Path, 'open') as open_file,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                is_dir.assert_called_once_with(partials)
+                mkdir.assert_not_called()
+                open_file.assert_not_called()
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': 'partials path is not a directory'}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
+
+class InitializerWorkspaceDirectoryKindCliTests(unittest.TestCase):
+    def test_existing_non_directory_workspace_stops_before_child_access_and_writes(self):
+        root = Path('selected-project')
+        owned = root / '_boosterAI'
+        cases = (
+            ('partials-init', []),
+            ('workspace-init', ['--create-records']),
+            ('workspace-init', ['--schema', 'source.md']),
+        )
+        for command, options in cases:
+            argv = ['booster.py', command, '--root', str(root), *options]
+            with (
+                self.subTest(command=command, options=options),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, 'checked_root', return_value=root) as checked_root,
+                patch.object(b, 'checked', side_effect=lambda base, name: base / name) as checked,
+                patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == owned),
+                patch.object(Path, 'is_dir', autospec=True, return_value=False) as is_dir,
+                patch.object(Path, 'lstat') as lstat,
+                patch.object(Path, 'mkdir') as mkdir,
+                patch.object(Path, 'open') as open_file,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                checked_root.assert_called_once_with(str(root))
+                checked.assert_called_once_with(root, '_boosterAI')
+                is_dir.assert_called_once_with(owned)
+                lstat.assert_not_called()
+                mkdir.assert_not_called()
+                open_file.assert_not_called()
+                self.assertEqual(
+                    stdout.getvalue(),
+                    json.dumps({'error': 'BoosterAI workspace path is not a directory'}) + '\n',
+                )
+                self.assertEqual(stderr.getvalue(), '')
+
+
+class WorkspaceInitAlgorithmKindCliTests(unittest.TestCase):
+    def test_existing_nonfile_algorithm_stops_before_scaffold_and_record_creation(self):
+        root = Path('selected-project')
+        algorithm = root / '_boosterAI/algorithm.md'
+        argv = ['booster.py', 'workspace-init', '--root', str(root), '--create-records']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(b, 'checked_root', return_value=root),
+            patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == algorithm),
+            patch.object(Path, 'is_file', autospec=True, return_value=False) as is_file,
+            patch.object(b, 'partials_init', return_value={}) as partials_init,
+            patch.object(Path, 'mkdir') as mkdir,
+            patch.object(Path, 'open') as open_file,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(b.main(), 1)
+
+        is_file.assert_called_once_with(algorithm)
+        partials_init.assert_not_called()
+        mkdir.assert_not_called()
+        open_file.assert_not_called()
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'algorithm path is not a file'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
+
+class WorkspaceInitOverviewKindCliTests(unittest.TestCase):
+    def test_existing_nonfile_overview_stops_before_scaffold_and_record_creation(self):
+        root = Path('selected-project')
+        overview = root / '_boosterAI/README.md'
+        argv = ['booster.py', 'workspace-init', '--root', str(root), '--create-records']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(b, 'checked_root', return_value=root),
+            patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == overview),
+            patch.object(Path, 'is_file', autospec=True, return_value=False) as is_file,
+            patch.object(b, 'partials_init', return_value={}) as partials_init,
+            patch.object(Path, 'mkdir') as mkdir,
+            patch.object(Path, 'open') as open_file,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(b.main(), 1)
+
+        is_file.assert_called_once_with(overview)
+        partials_init.assert_not_called()
+        mkdir.assert_not_called()
+        open_file.assert_not_called()
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'workspace overview path is not a file'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
+
+class WorkspaceInitSchemaCliTests(unittest.TestCase):
+    """Exercise optional schema selection without copying a schema."""
+
+    def test_existing_nonfile_provenance_stops_before_scaffold_writes(self):
+        root = Path('selected-project')
+        algorithm = root / '_boosterAI/algorithm.md'
+        provenance = root / '_boosterAI/algorithm.provenance.json'
+        argv = ['booster.py', 'workspace-init', '--root', str(root), '--create-records']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(b, 'checked_root', return_value=root),
+            patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', autospec=True, side_effect={algorithm, provenance}.__contains__),
+            patch.object(Path, 'is_file', autospec=True, side_effect=lambda path: path == algorithm) as is_file,
+            patch.object(Path, 'read_text') as read_text,
+            patch.object(Path, 'read_bytes') as read_bytes,
+            patch.object(b, 'partials_init') as partials_init,
+            patch.object(Path, 'mkdir') as mkdir,
+            patch.object(Path, 'open') as open_file,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(b.main(), 1)
+
+        self.assertEqual(is_file.call_args_list, [call(algorithm), call(provenance)])
+        read_text.assert_not_called()
+        read_bytes.assert_not_called()
+        partials_init.assert_not_called()
+        mkdir.assert_not_called()
+        open_file.assert_not_called()
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'schema provenance path is not a file'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
+    def test_missing_working_copy_with_provenance_stops_before_scaffold_writes(self):
+        root = Path('selected-project')
+        provenance = root / '_boosterAI/algorithm.provenance.json'
+        argv = ['booster.py', 'workspace-init', '--root', str(root), '--create-records']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(b, 'checked_root', return_value=root),
+            patch.object(b, 'checked', side_effect=lambda base, name: base / name) as checked,
+            patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == provenance) as exists,
+            patch.object(Path, 'read_text') as read_text,
+            patch.object(Path, 'read_bytes') as read_bytes,
+            patch.object(b, 'partials_init') as partials_init,
+            patch.object(Path, 'mkdir') as mkdir,
+            patch.object(Path, 'open') as open_file,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(b.main(), 1)
+
+        self.assertEqual(checked.call_args, call(root, '_boosterAI/algorithm.provenance.json'))
+        self.assertEqual(exists.call_args, call(provenance))
+        read_text.assert_not_called()
+        read_bytes.assert_not_called()
+        partials_init.assert_not_called()
+        mkdir.assert_not_called()
+        open_file.assert_not_called()
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            'error': 'schema working copy missing; reconcile before initializing',
+        })
+        self.assertEqual(stderr.getvalue(), '')
 
 
 class WorkspaceDefaultCliTests(unittest.TestCase):

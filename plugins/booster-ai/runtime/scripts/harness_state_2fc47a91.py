@@ -139,7 +139,7 @@ def _read_snapshot(project):
             raw = stream.read(MAX_BYTES + 1)
             after = os.fstat(stream.fileno())
         current = project_tools.safe(base, STATE).lstat()
-        if (not _plain(after) or not _plain(current)
+        if (len(raw) != initial.st_size or not _plain(after) or not _plain(current)
                 or _identity(after) != _identity(initial)
                 or _identity(current) != _identity(initial)):
             raise ValueError('harness state identity changed')

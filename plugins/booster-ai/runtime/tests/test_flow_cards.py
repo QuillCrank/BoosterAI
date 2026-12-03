@@ -431,6 +431,40 @@ class FlowAuditBudgetTests(unittest.TestCase):
                 code = flow.main([mode])
         return code, json.loads(output.getvalue())
 
+    def test_audit_rejects_first_excess_before_inspecting_draft_cards(self):
+        """Excess cardinality takes precedence over malformed card contents."""
+        bundle = flow.generate_drafts(SYNTHETIC_DOCUMENT)
+        bundle["cards"] = [None] * (flow._SCHEMA._MAX_NODES + 1)
+        request = {"document": SYNTHETIC_DOCUMENT, "bundle": bundle}
+        payload = json.dumps(request).encode("utf-8")
+
+        self.assertEqual(self.call("audit", payload, len(payload)),
+                         (2, {"valid": False, "error": "draft card limit exceeded"}))
+
+    def test_cli_rejects_bare_nonfinite_json_before_dispatch(self):
+        """Use the same strict number decoding in each JSON input mode."""
+        inputs = (
+            ("audit", b'{"document":"","bundle":NaN}'),
+            ("preview", b'{"document":"","transitions":Infinity}'),
+            ("bind", b'{"document":"","bundle":-Infinity,"node_id":"A","slices":[]}'),
+        )
+        for mode, data in inputs:
+            with self.subTest(mode=mode):
+                self.assertEqual(self.call(mode, data, len(data)),
+                                 (2, {"valid": False, "error": "non-finite JSON number"}))
+
+    def test_cli_rejects_json_float_overflow_before_dispatch(self):
+        """Reject overflow during decoding while retaining finite number handling."""
+        for mode in ("audit", "preview", "bind"):
+            for literal, error in (
+                (b"1e400", "non-finite JSON number"),
+                (b"-1e400", "non-finite JSON number"),
+                (b"1e-400", "invalid request fields"),
+            ):
+                data = b'{"value":' + literal + b"}"
+                with self.subTest(mode=mode, literal=literal):
+                    self.assertEqual(self.call(mode, data, len(data)), (2, {"valid": False, "error": error}))
+
     def test_drafts_and_audit_use_the_compact_utf8_budget(self):
         """Accept a fitting UTF-8 envelope even if an escaped version is larger."""
         document = SYNTHETIC_DOCUMENT + "\n" + "\u011f\U0001f642" * 40 + "\n"

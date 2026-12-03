@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import stat
 import sys
+import unicodedata
 import uuid
 
 
@@ -34,6 +35,48 @@ def unique_json_object(pairs):
 def reject_json_constant(_value):
     """Reject a bare nonstandard number literal during plan JSON decoding."""
     raise ValueError('non-finite JSON number')
+
+
+def parse_json_integer(text):
+    """Decode a JSON integer using the interpreter's current digit limit."""
+    try:
+        return int(text)
+    except ValueError:
+        raise ValueError('JSON integer exceeds the supported digit limit') from None
+
+
+def _read_complete_text(path, encoding, changed_message):
+    """Return complete bytes, decoded text and opening metadata for a document."""
+    with path.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if stat.S_ISREG(opened.st_mode):
+            # Use the raw stream so read-ahead cannot exceed the growth probe.
+            raw = stream.raw
+            remaining = opened.st_size + 1
+            chunks = []
+            while remaining:
+                chunk = raw.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            current = os.fstat(stream.fileno())
+            # A complete unchanged file leaves only the probe byte unread.
+            require(remaining == 1 and opened.st_size == current.st_size
+                    and opened.st_mtime_ns == current.st_mtime_ns,
+                    changed_message)
+            document = b''.join(chunks)
+            del chunks
+        else:
+            document = stream.read()
+    text = document.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+    return document, text, opened
+
+
+def _read_plan_text(path):
+    """Read a UTF-8 plan, rejecting an incomplete or changed regular file."""
+    _, text, _ = _read_complete_text(path, 'utf-8-sig', 'plan file changed while reading')
+    return text
 
 
 def instant(value):
@@ -242,6 +285,11 @@ def collect(root, manifest_path, owner, apply=False):
     return report
 
 
+def _check_workspace_directory(root):
+    owned = checked(root, '_boosterAI')
+    require(not owned.exists() or owned.is_dir(), 'BoosterAI workspace path is not a directory')
+
+
 def partials_init(root):
     """Create the standard nested partials index without modifying existing work.
 
@@ -256,6 +304,7 @@ def partials_init(root):
     Unsafe nested paths or filesystem errors fail without replacing prior files.
     """
     root = checked_root(root)
+    _check_workspace_directory(root)
     legacy = root / '_partials'
     try:
         legacy.lstat()
@@ -264,7 +313,9 @@ def partials_init(root):
     else:
         legacy_root_location = '_partials'
     directory = checked(root, '_boosterAI/_partials')
-    legacy_location = '_boosterAI/_partials' if directory.exists() else None
+    directory_exists = directory.exists()
+    require(not directory_exists or directory.is_dir(), 'partials path is not a directory')
+    legacy_location = '_boosterAI/_partials' if directory_exists else None
     directory.mkdir(parents=True, exist_ok=True)
     index = checked(root, '_boosterAI/_partials/README.md')
     if index.exists():
@@ -303,6 +354,7 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
     require(records_existing != '', 'empty project record selector')
     require(not (records_existing and create_records), 'choose existing or new records, not both')
     root = checked_root(root)
+    _check_workspace_directory(root)
     record = None
     create_record = False
     if records_existing:
@@ -335,6 +387,19 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
         content = source.read_bytes()
         source_sha256 = hashlib.sha256(content).hexdigest()
         source_mtime_ns = source.stat().st_mtime_ns
+    overview_path = '_boosterAI/README.md'
+    overview = checked(root, overview_path)
+    require(not overview.exists() or overview.is_file(), 'workspace overview path is not a file')
+    if not schema:
+        algorithm = checked(root, algorithm_path)
+        if algorithm.exists():
+            require(algorithm.is_file(), 'algorithm path is not a file')
+            provenance = checked(root, provenance_path)
+            require(not provenance.exists() or provenance.is_file(),
+                    'schema provenance path is not a file')
+        else:
+            require(not checked(root, provenance_path).exists(),
+                    'schema working copy missing; reconcile before initializing')
     report = partials_init(root)
     owned = checked(root, '_boosterAI')
     owned.mkdir(exist_ok=True)
@@ -365,7 +430,7 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
     else:
         require(algorithm.is_file(), 'algorithm path is not a file')
         report['algorithm'] = 'preserved_existing'
-    overview = checked(root, '_boosterAI/README.md')
+    overview = checked(root, overview_path)
     if not overview.exists():
         with overview.open('x', encoding='utf-8') as stream:
             stream.write('# BoosterAI project work\n\nAlgorithm: `algorithm.md`. Functional pieces and index: `_partials/README.md`.\nKeep BoosterAI-owned evidence, handoffs and helper state here; respect the owner-selected scratch location. Existing project records and legacy partials remain authoritative in their original location.\nProject record selected at initialization: ' + (report['project_record'] or 'not selected; inspect existing records before creating another ledger') + '\n')
@@ -394,17 +459,26 @@ def schema_status(root):
     recorded_sha256 = recorded_sha256.lower()
     source = checked(root, data['source'])
     working = checked(root, '_boosterAI/algorithm.md')
+    try:
+        source_digest = _schema_status_digest(source, 'source')
+    except OSError:
+        raise ValueError('schema source unreadable') from None
+    try:
+        working_digest = _schema_status_digest(working, 'working copy')
+    except OSError:
+        raise ValueError('schema working copy unreadable') from None
     return {
         'source': data['source'],
-        'source_changed': _schema_status_digest(source, 'source') != recorded_sha256,
-        'working_copy_changed': _schema_status_digest(working, 'working copy') != recorded_sha256,
+        'source_changed': source_digest != recorded_sha256,
+        'working_copy_changed': working_digest != recorded_sha256,
         'acceptance_verified': False,
     }
 
 def plain_link_targets(text, target_pattern):
     """Collect complete plain inline links with visible, balanced label brackets.
 
-    Treat inline markup as opaque label content and keep it out of destinations.
+    Treat URI autolinks and inline markup as opaque label content.
+    Preserve URI autolink-like text inside a bare destination.
     Blank lines, ATX headings, thematic breaks, Setext underlines, fences and
     block comments bound supported link labels.
     Apply the caller-specific path pattern after recognizing a supported link.
@@ -414,6 +488,7 @@ def plain_link_targets(text, target_pattern):
     Recognize a single letter-leading Setext title at a known block start or
     directly after a supported completed top-level block.
     Leave possible list content and paragraph continuations visible.
+    Complete single-line top-level reference definitions are opaque.
     The source profile does not normalize Markdown container prefixes.
     """
     atx_start = r'\#{1,6}(?=[ \t]|\r?$)'
@@ -422,14 +497,28 @@ def plain_link_targets(text, target_pattern):
     setext_heading = rf'[ ]{{0,3}}(?P<setext_text>[^\W\d_][^\r\n]*)\r?\n[ ]{{0,3}}{setext_line}(?=\r?$)'
     separator_line = rf'(?:{thematic_line}|{setext_line})(?=\r?$)'
     fence_line = r'(?:`{3,}[^`\r\n]*|~{3,}[^\r\n]*)(?=\r?$)'
+    uri_autolink = r'<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*>'
+    reference_label = r'\[(?P<reference_label>(?:\\[^\r\n]|[^\\\[\]\r\n]){1,999})\]:[ \t]*'
+    reference_destination = (
+        r'(?:<(?:\\[^\r\n]|[^<>\r\n\\])*>'
+        r'|(?P<bare_reference>[^<\x00-\x20\x7f][^\x00-\x20\x7f]*))'
+    )
+    reference_head = re.compile(rf'[ ]{{0,3}}{reference_label}{reference_destination}(?P<title_space>[ \t]*)')
+    reference_end = re.compile(r'[ \t]*(?:\r?\n|\Z)')
+    reference_delimiter = re.compile(r'\\[\\()]|[()]')
+    title_closers = {'"': '"', "'": "'", '(': ')'}
+    title_tokens = re.compile(r"""\\[\\'"()]|['"()]|\r?\n|\r""")
+
     def compile_markup(block_start):
         return re.compile(
             rf"""
         ^[ ]{{0,3}}{atx_start}(?P<heading_text>[^\r\n]*)
         | {block_start}{setext_heading}
+        | (?P<reference_start>{block_start}[ ]{{0,3}})(?=\[)
         | (?P<escape>\\[\\`<\[\]!])  # Escaped punctuation cannot open markup.
         | (?P<skip>
-            (?P<indented_code>{block_start}{indented_code})
+            (?P<uri_autolink>{uri_autolink})
+            | (?P<indented_code>{block_start}{indented_code})
             | (?P<separator>^[ ]{{0,3}}{separator_line})
             | ^[ ]{{0,3}}  # A fence must start on its own source line.
             (?P<fence>(?P<backtick_fence>`{{3,}})|~{{3,}})
@@ -471,6 +560,7 @@ def plain_link_targets(text, target_pattern):
     list_markup = compile_markup(r'(?!)')
     # A closing fence consumes its newline. Other blocks must end on their line.
     after_block = r'(?:(?<=\n)|[ \t]*\r?\n)'
+    adjacent_block_start = re.compile(after_block)
     adjacent_code = re.compile(after_block + indented_code)
     adjacent_setext = re.compile(after_block + setext_heading, re.MULTILINE)
 
@@ -479,11 +569,104 @@ def plain_link_targets(text, target_pattern):
     paragraph_break = r'\r?\n[ \t]*\r?\n'
     block_break = '\0\n\n\0'
 
-    def append_opaque(token):
+    destination = re.compile(r'\]\(([^()\s\0]*)\)')
+    bare_destinations = destination.finditer(text)
+    next_destination = next(bare_destinations, None)
+    checked_span_count = 0
+    destination_labels = []
+
+    def reference_definition_end(line_start):
+        """Recognize complete single-line link metadata at a top-level block start."""
+        fields = reference_head.match(text, line_start)
+        if fields is None:
+            return None
+        label = fields['reference_label']
+        if (len(label) > 999
+                or all(char in '\t\f' or unicodedata.category(char) == 'Zs' for char in label)):
+            return None
+        depth = 0
+        for token in reference_delimiter.finditer(fields['bare_reference'] or ''):
+            if token.group() == '(':
+                depth += 1
+            elif token.group() == ')':
+                depth -= 1
+                if depth < 0:
+                    return None
+        if depth:
+            return None
+        ending = reference_end.match(text, fields.end())
+        if ending is not None:
+            return ending.end()
+        closer = title_closers.get(text[fields.end():fields.end() + 1])
+        if not fields['title_space'] or closer is None:
+            return None
+        for token in title_tokens.finditer(text, fields.end() + 1):
+            value = token.group()
+            if value == closer:
+                ending = reference_end.match(text, token.end())
+                return ending.end() if ending is not None else None
+            if value in ('\r', '\n', '\r\n') or (value == '(' and closer == ')'):
+                return None
+        return None
+
+    def append_reference_definitions(line_start, boundary):
         nonlocal start
+        end = reference_definition_end(line_start)
+        if end is None:
+            return None
+        while (next_end := reference_definition_end(end)) is not None:
+            end = next_end
+        spans.extend((text[start:boundary], block_break))
+        start = end
+        return end
+
+    def scan_links(visible, labels):
+        """Collect visible links and advance the shared label state."""
+        targets = []
+        destination_end = 0
+        for marker in re.finditer(r'!?\[|\]|' + paragraph_break, visible):
+            if marker.start() < destination_end:
+                continue
+            value = marker.group()
+            if value.endswith('['):
+                labels.append(value == '[')
+            elif value != ']':
+                labels.clear()
+            elif labels:
+                is_link = labels.pop()
+                match = destination.match(visible, marker.start())
+                if match is None:
+                    continue
+                route = re.fullmatch(target_pattern, match.group())
+                destination_end = match.end()
+                if is_link:
+                    # A link inside a label prevents that outer label from linking.
+                    labels.clear()
+                    if route is not None:
+                        targets.append(route[1])
+        return targets
+
+    def append_opaque(token):
+        nonlocal start, next_destination, checked_span_count
         escape = token.group('escape')
         if token.group('skip') is None and (escape is None or escape[-1] not in '[]!'):
-            return
+            return token.end()
+        if token.group('uri_autolink') is not None:
+            # A bare destination can contain autolink-like path characters.
+            while next_destination is not None and next_destination.end(1) <= token.start():
+                next_destination = next(bare_destinations, None)
+            if (next_destination is not None
+                    and start <= next_destination.start()
+                    and next_destination.start(1) <= token.start()):
+                # Advance label state only through spans added since the last
+                # possible destination. This point is immediately before its ].
+                spans.append(text[start:next_destination.start()])
+                start = next_destination.start()
+                scan_links(''.join(spans[checked_span_count:]), destination_labels)
+                checked_span_count = len(spans)
+                if destination_labels:
+                    # A URI-like opener in a bare destination cannot mask its inline markup.
+                    return token.start() + 1
         spans.append(text[start:token.start()])
         if (token.group('indented_code') is not None or token.group('separator') is not None
                 or token.group('fence') is not None
@@ -494,14 +677,16 @@ def plain_link_targets(text, target_pattern):
             # Opaque content keeps label brackets apart from any destination.
             spans.append('\0')
         start = token.end()
+        return start
 
     def append_heading(token, heading_start, heading_end):
         """Scan a heading's inline content with label boundaries on both sides."""
         nonlocal start
         spans.extend((text[start:token.start()], block_break))
         start = heading_start
-        for inline in markup.finditer(text, start, heading_end):
-            append_opaque(inline)
+        inline_position = start
+        while (inline := markup.search(text, inline_position, heading_end)) is not None:
+            inline_position = append_opaque(inline)
         spans.extend((text[start:heading_end], block_break))
         start = token.end()
 
@@ -509,6 +694,14 @@ def plain_link_targets(text, target_pattern):
     position = 0
     while (token := markup.search(text, position)) is not None:
         position = token.end()
+        if token.group('reference_start') is not None:
+            end = append_reference_definitions(position, token.start())
+            # A malformed lookalike stays visible. Advance beyond its opening bracket.
+            if end is None:
+                position += 1
+            else:
+                position = end
+            continue
         if token.group('list_marker') is not None:
             # Keep possible list continuations visible until a definite dedent.
             markup = list_markup
@@ -533,44 +726,24 @@ def plain_link_targets(text, target_pattern):
             # Only a definite column-zero block ends a possible list continuation.
             markup = top_level_markup
         if heading_start < 0:
-            append_opaque(token)
+            position = append_opaque(token)
         else:
             append_heading(token, heading_start, heading_end)
         if completed_block and markup is top_level_markup:
             while (heading := adjacent_setext.match(text, position)) is not None:
                 append_heading(heading, *heading.span('setext_text'))
                 position = heading.end()
+            adjacent = adjacent_block_start.match(text, position)
+            if adjacent is not None:
+                end = append_reference_definitions(adjacent.end(), position)
+                if end is not None:
+                    position = end
+                    continue
             code = adjacent_code.match(text, position)
             if code is not None:
                 start = position = code.end()
     spans.append(text[start:])
-    visible = ''.join(spans)
-
-    destination = re.compile(r'\]\(([^()\s\0]*)\)')
-    targets = []
-    labels = []
-    destination_end = 0
-    for marker in re.finditer(r'!?\[|\]|' + paragraph_break, visible):
-        if marker.start() < destination_end:
-            continue
-        value = marker.group()
-        if value.endswith('['):
-            labels.append(value == '[')
-        elif value != ']':
-            labels.clear()
-        elif labels:
-            is_link = labels.pop()
-            match = destination.match(visible, marker.start())
-            if match is None:
-                continue
-            route = re.fullmatch(target_pattern, match.group())
-            destination_end = match.end()
-            if is_link:
-                # A link inside a label prevents that outer label from linking.
-                labels.clear()
-                if route is not None:
-                    targets.append(route[1])
-    return targets
+    return scan_links(''.join(spans), [])
 
 
 def check_codex_entry(text, expected_fields):
@@ -606,7 +779,7 @@ def self_check(root):
     root = checked_root(root, 'package')
     require(sys.version_info >= (3, 10), 'Python 3.10 or newer required')
     canonical = checked(root, 'SKILL.md')
-    text = canonical.read_text(encoding='utf-8')
+    canonical_body, text, opened = _read_complete_text(canonical, 'utf-8', 'canonical skill file changed while reading')
     require(text.startswith('---\n'), 'frontmatter must begin with ---')
     parts = text.split('---\n', 2)
     require(len(parts) == 3, 'frontmatter terminator missing')
@@ -646,20 +819,33 @@ def self_check(root):
                      'tests/test_flow_schema.py', 'tests/test_flow_cards.py', 'tests/repo_temp.py',
                      'tests/test_repo_temp.py', 'tests/test_find_directory.py', 'README.md'):
         require(checked(root, resource).is_file(), 'missing package file: ' + resource)
+    documents = [(canonical, opened, 'canonical skill')]
     registration = checked(root, '.agents/skills/booster-ai/SKILL.md')
     if registration.exists():
         require(registration.is_file(), 'Codex registration is not a file')
-        check_codex_entry(registration.read_text(encoding='utf-8'), fields)
+        _, registration_text, registration_opened = _read_complete_text(
+            registration, 'utf-8', 'Codex registration file changed while reading')
+        check_codex_entry(registration_text, fields)
         target = (registration.parent / '../../../SKILL.md').resolve(strict=True)
         require(target == canonical.resolve(), 'Codex registration resolves to a different source')
-        target_hash = digest(target)
+        documents.append((registration, registration_opened, 'Codex registration'))
         registration_status = 'present_valid'
     else:
         registration_status = 'not_present'
-        target_hash = None
+    for path, original, label in documents:
+        changed_message = f'{label} file changed while checking'
+        try:
+            current = path.stat()
+        except FileNotFoundError:
+            raise ValueError(changed_message) from None
+        require((original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns)
+                == (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns),
+                changed_message)
+    canonical_hash = hashlib.sha256(canonical_body).hexdigest()
+    target_hash = canonical_hash if registration_status == 'present_valid' else None
     return {'valid': True, 'validator': 'bundled-stdlib', 'references_checked': resources,
             'python_version': '.'.join(str(n) for n in sys.version_info[:3]),
-            'canonical_source_sha256': digest(canonical), 'registration_target_sha256': target_hash,
+            'canonical_source_sha256': canonical_hash, 'registration_target_sha256': target_hash,
             'codex_repo_registration': registration_status, 'agent_discovery_verified': False}
 
 def runtime_check(language, observed_version=None, requested_version=None):
@@ -715,14 +901,30 @@ def main():
     workspace.add_argument('--records-existing', action='append')
     workspace.add_argument('--create-records', action='store_true')
     workspace.add_argument('--schema')
-    self_check_parser = sub.add_parser('self-check')
+    self_check_parser = sub.add_parser(
+        'self-check', allow_abbrev=False, exit_on_error=False, add_help=False,
+    )
+    self_check_parser.add_argument('-h', '--help', action='store_true',
+                                   help='show this help message and exit')
     self_check_parser.add_argument('--root', action='append')
     for command in ('gc-plan', 'gc-apply'):
         child = sub.add_parser(command)
         child.add_argument('--root', required=True)
         child.add_argument('--manifest', required=True, help='root-relative JSON path')
         child.add_argument('--owner', required=True)
-    args = parser.parse_args()
+    if sys.argv[1:2] == ['self-check']:
+        try:
+            args, unknown = self_check_parser.parse_known_args(sys.argv[2:])
+        except argparse.ArgumentError:
+            self_check_parser.error('unrecognized arguments. Use --help for usage.')
+        if unknown:
+            self_check_parser.error('unrecognized arguments. Use --help for usage.')
+        if args.help:
+            self_check_parser.print_help()
+            self_check_parser.exit()
+        args.command = 'self-check'
+    else:
+        args = parser.parse_args()
     try:
         if args.command == 'runtime-check':
             requested_versions = args.requested_version or ()
@@ -758,11 +960,12 @@ def main():
             result = self_check(root)
         elif args.command == 'validate':
             try:
-                plan_text = Path(args.plan).read_text(encoding='utf-8-sig')
+                plan_text = _read_plan_text(Path(args.plan))
             except OSError:
                 raise ValueError('plan file unreadable') from None
             try:
                 plan = json.loads(plan_text, object_pairs_hook=unique_json_object,
+                                  parse_int=parse_json_integer,
                                   parse_constant=reject_json_constant)
             except RecursionError:
                 raise ValueError('plan JSON nesting is too deep') from None

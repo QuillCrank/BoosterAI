@@ -401,8 +401,8 @@ def start(root, source, identifier, test, case, attempts, timeout, max_elapsed=3
         _require(all(_fresh(root, data['tasks'], cards, dep) for dep in card['depends_on']),
                  'prerequisite lacks fresh acceptance')
         files = _snapshot(root, card, test)
-        tools = _tool_snapshot()
         _require(files[test] is not None, 'explicit acceptance test is missing')
+        tools = _tool_snapshot()
         item = {'status': 'ACTIVE', 'run_id': uuid.uuid4().hex, 'started_at': _now(),
                 'ended_at': None, 'source_revision': bundle['source_revision'],
                 'source_sha256': bundle['source_sha256'], 'card_sha256': _digest(card),
@@ -694,8 +694,8 @@ def verify(root, source, identifier, run_id, test, case, stop_stream=None):
         _require(all(_fresh(root, data['tasks'], cards, dep) for dep in card['depends_on']),
                  'prerequisite lacks fresh acceptance')
         before = _snapshot(root, card, test)
-        tools_before = _tool_snapshot()
         _require(before[test] is not None, 'acceptance test is missing')
+        tools_before = _tool_snapshot()
         if item.get('retry_requires_change'):
             old_files = item.get('failed_files')
             old_tools = item.get('failed_tools')
@@ -908,9 +908,9 @@ def main(argv=None):
     begin.add_argument('--task', required=True)
     begin.add_argument('--test', required=True)
     begin.add_argument('--case', required=True)
-    begin.add_argument('--max-attempts', type=int, default=3)
-    begin.add_argument('--timeout', type=int, default=60)
-    begin.add_argument('--max-elapsed', type=int, default=3600)
+    begin.add_argument('--max-attempts', type=int, action='append')
+    begin.add_argument('--timeout', type=int, action='append')
+    begin.add_argument('--max-elapsed', type=int, action='append')
     sub.add_parser('status')
     check = sub.add_parser('preflight')
     check.add_argument('--requested-python', help='Only for an explicit user-requested version')
@@ -926,6 +926,12 @@ def main(argv=None):
         if name == 'reconcile':
             command.add_argument('--effects-reviewed', action='store_true')
     args = parser.parse_args(argv)
+    if args.command == 'start':
+        for budget, default in (('max_attempts', 3), ('timeout', 60), ('max_elapsed', 3600)):
+            values = getattr(args, budget)
+            if values and len(set(values)) > 1:
+                parser.error('conflicting --' + budget.replace('_', '-') + ' values')
+            setattr(args, budget, values[0] if values else default)
     try:
         if args.command == 'preflight':
             result = preflight(args.root, args.source, args.requested_python)
