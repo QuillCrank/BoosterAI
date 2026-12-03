@@ -194,6 +194,37 @@ class DailyLogPreconditionTests(unittest.TestCase):
         self.assertEqual(stdout.getvalue(), json.dumps({'error': 'existing daily file is not owned log'}) + '\n')
         self.assertEqual(stderr.getvalue(), '')
 
+    def test_log_invalid_daily_record_rejects_before_retention_or_append(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        for name, previous in (('invalid UTF-8', b'\xff\n'), ('invalid JSON', b'{"format":\n')):
+            with self.subTest(name=name):
+                with (
+                    patch.object(sys, 'argv', argv),
+                    patch.object(p, 'workspace', return_value=root),
+                    patch.object(p, 'utc_now', return_value=now),
+                    patch.object(p, 'locked'),
+                    patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+                    patch.object(Path, 'mkdir'),
+                    patch.object(Path, 'exists', return_value=True),
+                    patch.object(Path, 'is_file', return_value=True),
+                    patch.object(Path, 'read_bytes', autospec=True, return_value=previous) as read_daily,
+                    patch.object(p, 'deletion_plan') as plan,
+                    patch.object(Path, 'open') as append,
+                    redirect_stdout(StringIO()) as stdout,
+                    redirect_stderr(StringIO()) as stderr,
+                ):
+                    self.assertEqual(p.main(), 1)
+                    read_daily.assert_called_once_with(today)
+                    plan.assert_not_called()
+                    append.assert_not_called()
+
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': 'existing daily file is not owned log'}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_log_retention_io_failure_does_not_open_daily_log_for_append(self):
         project = Path('selected-project')
         root = project / '_boosterAI'

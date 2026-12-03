@@ -349,7 +349,7 @@ def log_event(project, summary, status='work', evidence=None, now=None):
                 raise ValueError('existing daily log unreadable') from None
             try:
                 rows = _read_log_rows(previous)
-            except _StrictLogJSONError:
+            except (_StrictLogJSONError, UnicodeDecodeError, json.JSONDecodeError):
                 raise ValueError('existing daily file is not owned log') from None
             require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'existing daily file is not owned log')
             if not previous.endswith(b'\n'):separator=b'\n'
