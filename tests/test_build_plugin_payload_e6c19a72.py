@@ -217,6 +217,28 @@ raise SystemExit(code)
             for path, content in self.files.items():
                 self.assertEqual(archive.read(f'runtime/{path}'), content.encode('utf-8'))
 
+    def test_runtime_member_limit_counts_utf8_bytes(self):
+        """Accept the last verifier-compatible byte and reject the first excess byte."""
+        limit = 8 * 1024 * 1024
+        member = '\u00e9' * (limit // 2)
+        for suffix in ('', 'x'):
+            with self.subTest(overflow=bool(suffix)):
+                files = {'sample.txt': member + suffix}
+                manifest = manifest_for(files)
+                pin = sha256(canonical_manifest(manifest)).hexdigest()
+                request = request_bytes(manifest, files)
+                if suffix:
+                    self.assert_rejected(request, PIN_OPTION, pin)
+                else:
+                    result = self.run_builder(request, PIN_OPTION, pin)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, b'')
+                    with ZipFile(BytesIO(result.stdout)) as archive:
+                        self.assertIsNone(archive.testzip())
+                        self.assertEqual(archive.getinfo('runtime/sample.txt').file_size, limit)
+                        self.assertEqual(sha256(archive.read('runtime/sample.txt')).hexdigest(),
+                                         manifest['files']['sample.txt'])
+
     def test_rejects_changed_content_under_original_manifest(self):
         files = {**self.files, 'README.md': 'changed content'}
         self.assert_rejected(request_bytes(self.manifest, files), PIN_OPTION, self.pin)
