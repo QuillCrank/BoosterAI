@@ -36,8 +36,8 @@ def reject_json_constant(_value):
     raise ValueError('non-finite JSON number')
 
 
-def _read_plan_text(path):
-    """Decode a complete UTF-8 plan, capping regular reads at the opening size plus one."""
+def _read_complete_text(path, encoding, changed_message):
+    """Return complete bytes, decoded text and opening metadata for a document."""
     with path.open('rb') as stream:
         opened = os.fstat(stream.fileno())
         if stat.S_ISREG(opened.st_mode):
@@ -55,12 +55,19 @@ def _read_plan_text(path):
             # A complete unchanged file leaves only the probe byte unread.
             require(remaining == 1 and opened.st_size == current.st_size
                     and opened.st_mtime_ns == current.st_mtime_ns,
-                    'plan file changed while reading')
+                    changed_message)
             document = b''.join(chunks)
             del chunks
         else:
             document = stream.read()
-    return document.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+    text = document.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
+    return document, text, opened
+
+
+def _read_plan_text(path):
+    """Read a UTF-8 plan, rejecting an incomplete or changed regular file."""
+    _, text, _ = _read_complete_text(path, 'utf-8-sig', 'plan file changed while reading')
+    return text
 
 
 def instant(value):
@@ -633,7 +640,7 @@ def self_check(root):
     root = checked_root(root, 'package')
     require(sys.version_info >= (3, 10), 'Python 3.10 or newer required')
     canonical = checked(root, 'SKILL.md')
-    text = canonical.read_text(encoding='utf-8')
+    canonical_body, text, opened = _read_complete_text(canonical, 'utf-8', 'canonical skill file changed while reading')
     require(text.startswith('---\n'), 'frontmatter must begin with ---')
     parts = text.split('---\n', 2)
     require(len(parts) == 3, 'frontmatter terminator missing')
@@ -673,20 +680,33 @@ def self_check(root):
                      'tests/test_flow_schema.py', 'tests/test_flow_cards.py', 'tests/repo_temp.py',
                      'tests/test_repo_temp.py', 'tests/test_find_directory.py', 'README.md'):
         require(checked(root, resource).is_file(), 'missing package file: ' + resource)
+    documents = [(canonical, opened, 'canonical skill')]
     registration = checked(root, '.agents/skills/booster-ai/SKILL.md')
     if registration.exists():
         require(registration.is_file(), 'Codex registration is not a file')
-        check_codex_entry(registration.read_text(encoding='utf-8'), fields)
+        _, registration_text, registration_opened = _read_complete_text(
+            registration, 'utf-8', 'Codex registration file changed while reading')
+        check_codex_entry(registration_text, fields)
         target = (registration.parent / '../../../SKILL.md').resolve(strict=True)
         require(target == canonical.resolve(), 'Codex registration resolves to a different source')
-        target_hash = digest(target)
+        documents.append((registration, registration_opened, 'Codex registration'))
         registration_status = 'present_valid'
     else:
         registration_status = 'not_present'
-        target_hash = None
+    for path, original, label in documents:
+        changed_message = f'{label} file changed while checking'
+        try:
+            current = path.stat()
+        except FileNotFoundError:
+            raise ValueError(changed_message) from None
+        require((original.st_dev, original.st_ino, original.st_size, original.st_mtime_ns)
+                == (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns),
+                changed_message)
+    canonical_hash = hashlib.sha256(canonical_body).hexdigest()
+    target_hash = canonical_hash if registration_status == 'present_valid' else None
     return {'valid': True, 'validator': 'bundled-stdlib', 'references_checked': resources,
             'python_version': '.'.join(str(n) for n in sys.version_info[:3]),
-            'canonical_source_sha256': digest(canonical), 'registration_target_sha256': target_hash,
+            'canonical_source_sha256': canonical_hash, 'registration_target_sha256': target_hash,
             'codex_repo_registration': registration_status, 'agent_discovery_verified': False}
 
 def runtime_check(language, observed_version=None, requested_version=None):

@@ -211,23 +211,43 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
     """Exercise the actual source checker without a workspace fixture."""
 
     def _check_with_text(self, document, text):
-        original_read_text = Path.read_text
+        read_document = b._read_complete_text
         overlaid = []
 
-        def read_text(path, *args, **kwargs):
+        def overlay(path, encoding, changed_message):
+            raw, decoded, opened = read_document(path, encoding, changed_message)
             if path == document:
                 overlaid.append(path)
-                return text
-            return original_read_text(path, *args, **kwargs)
+                # Route tests deliberately supply the parser with specific line endings.
+                return text.encode(encoding), text, opened
+            return raw, decoded, opened
 
         argv = ['booster.py', 'self-check', '--root', str(ROOT)]
         with (patch.object(sys, 'argv', argv),
-              patch.object(Path, 'read_text', read_text),
+              patch.object(b, '_read_complete_text', overlay),
               redirect_stdout(io.StringIO()) as stdout):
             status = b.main()
 
         self.assertEqual(overlaid, [document])
-        return status, json.loads(stdout.getvalue())
+        report = json.loads(stdout.getvalue())
+        if status == 0:
+            canonical = ROOT / 'SKILL.md'
+            raw = text.encode('utf-8') if document == canonical else canonical.read_bytes()
+            expected_hash = hashlib.sha256(raw).hexdigest()
+            self.assertEqual(report.pop('canonical_source_sha256'), expected_hash)
+            self.assertEqual(report.pop('registration_target_sha256'), expected_hash)
+        return status, report
+
+    def test_self_check_hashes_the_bounded_canonical_observation(self):
+        canonical = ROOT / 'SKILL.md'
+        registration = ROOT / '.agents/skills/booster-ai/SKILL.md'
+        expected_hash = hashlib.sha256(canonical.read_bytes()).hexdigest()
+        with (patch.object(b, 'digest', side_effect=AssertionError('unexpected second read')),
+              patch.object(b, '_read_complete_text', wraps=b._read_complete_text) as read):
+            report = b.self_check(ROOT)
+        self.assertEqual([entry.args[0] for entry in read.call_args_list], [canonical, registration])
+        self.assertEqual(report['canonical_source_sha256'], expected_hash)
+        self.assertEqual(report['registration_target_sha256'], expected_hash)
 
     def _check_bundled_links(self, *targets):
         links = '\n'.join(f'[Workflow]({target})' for target in targets)
