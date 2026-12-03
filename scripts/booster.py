@@ -440,10 +440,18 @@ def schema_status(root):
     recorded_sha256 = recorded_sha256.lower()
     source = checked(root, data['source'])
     working = checked(root, '_boosterAI/algorithm.md')
+    try:
+        source_digest = _schema_status_digest(source, 'source')
+    except OSError:
+        raise ValueError('schema source unreadable') from None
+    try:
+        working_digest = _schema_status_digest(working, 'working copy')
+    except OSError:
+        raise ValueError('schema working copy unreadable') from None
     return {
         'source': data['source'],
-        'source_changed': _schema_status_digest(source, 'source') != recorded_sha256,
-        'working_copy_changed': _schema_status_digest(working, 'working copy') != recorded_sha256,
+        'source_changed': source_digest != recorded_sha256,
+        'working_copy_changed': working_digest != recorded_sha256,
         'acceptance_verified': False,
     }
 

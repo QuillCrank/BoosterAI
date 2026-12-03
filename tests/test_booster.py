@@ -1207,6 +1207,40 @@ class SchemaStatusRootCliTests(unittest.TestCase):
 
 
 class SchemaStatusReadCliTests(unittest.TestCase):
+    def test_schema_input_read_error_identifies_the_failed_digest(self):
+        root = Path('selected-project')
+        provenance = '_boosterAI/algorithm.provenance.json'
+        source = 'source/algorithm-origin.md'
+        working = '_boosterAI/algorithm.md'
+        recorded = 'a' * 64
+        record = json.dumps({'source': source, 'source_sha256': recorded})
+        argv = ['booster.py', 'schema-status', '--root', str(root)]
+        cases = (
+            ((FileNotFoundError(2, 'private source detail', str(root / source)),),
+             (source,), 'schema source unreadable'),
+            ((recorded, PermissionError(13, 'private working detail', str(root / working))),
+             (source, working), 'schema working copy unreadable'),
+        )
+        for effects, paths, diagnostic in cases:
+            with (
+                self.subTest(diagnostic=diagnostic),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, 'checked_root', return_value=root),
+                patch.object(b, 'checked', side_effect=lambda base, name: base / name) as checked,
+                patch.object(Path, 'read_text', autospec=True, return_value=record) as read_provenance,
+                patch.object(b, '_schema_status_digest', side_effect=effects) as digest,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                self.assertEqual([item.args for item in checked.call_args_list],
+                                 [(root, provenance), (root, source), (root, working)])
+                read_provenance.assert_called_once_with(root / provenance, encoding='utf-8')
+                self.assertEqual([item.args for item in digest.call_args_list],
+                                 [(root / path, label) for path, label in zip(paths, ('source', 'working copy'))])
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': diagnostic}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_incomplete_schema_reads_are_rejected(self):
         root = workspace(self)
         source = root / 'fixture-schema.md'
