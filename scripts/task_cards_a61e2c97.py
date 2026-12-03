@@ -410,9 +410,16 @@ def main(argv=None, *, _owned_stdout=None):
     success or 2 for malformed input or invalid plans. Payloads are never logged,
     written to files, sent to a network, or interpreted as shell commands.
     """
-    parser = _TaskCardsArgumentParser(description=__doc__, owned_stdout=_owned_stdout)
+    parser = _TaskCardsArgumentParser(
+        description=__doc__, owned_stdout=_owned_stdout, exit_on_error=False,
+    )
     parser.add_argument("mode", choices=("generate", "validate"))
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except argparse.ArgumentError as error:
+        message = ("invalid Task Cards mode. Use --help for usage."
+                   if error.argument_name == "mode" else str(error))
+        parser.error(message)
     try:
         # Count decoded characters without folding CRLF or decoding past the limit.
         decoder = codecs.getincrementaldecoder("utf-8")()

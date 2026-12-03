@@ -701,6 +701,21 @@ class TaskCardStdinTests(unittest.TestCase):
 
         self._assert_incomplete_borrowed_output(invoke)
 
+    def test_real_cli_redacts_an_invalid_mode(self):
+        """Reject an invalid mode without disclosing its value or reading stdin."""
+        marker = "INERT_TASK_CARD_MODE_SAMPLE"
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for args in ((marker,), ("--", marker)):
+            with self.subTest(args=args):
+                actual = subprocess.run([*command, *args], input=b"not JSON",
+                                        cwd=ROOT, capture_output=True, timeout=15)
+                self.assertEqual(actual.returncode, 2)
+                self.assertEqual(actual.stdout, b"")
+                self.assertNotIn(marker.encode("ascii"), actual.stderr)
+                self.assertTrue(actual.stderr.rstrip().endswith(
+                    b"error: invalid Task Cards mode. Use --help for usage."))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
