@@ -5,8 +5,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import stat
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +193,75 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                 with self.subTest(status=status, strict=strict):
                     self.assertEqual(self.compare([current_path, other_path], strict, report=report),
                                      (expected, json.dumps(report) + '\n'))
+
+    def test_source_change_after_digest_aborts_the_batch(self):
+        base = Path('synthetic-root')
+        first = '_boosterAI/records/alpha.txt'
+        second = '_boosterAI/records/beta.txt'
+        fingerprint = {'size': 16, 'sha256': '0' * 64}
+        entries = [{'path': path, **fingerprint} for path in (first, second)]
+        state = ({'entries': entries}, b'index snapshot', None)
+        first_identity = (1, 2, 16, 5)
+        second_identity = (1, 3, 16, 5)
+        original = SimpleNamespace(st_dev=1, st_ino=2, st_size=16, st_mtime_ns=5,
+                                   st_mode=stat.S_IFREG, st_nlink=1)
+        for field in ('st_ino', 'st_mtime_ns'):
+            with (
+                self.subTest(field=field),
+                patch.object(FRESHNESS, 'repository_root', return_value=base),
+                patch.object(FRESHNESS, 'project_index_state', return_value=state) as read_index,
+                patch.object(FRESHNESS, 'project_index_read_file', side_effect=[
+                    (fingerprint, None, first_identity), (fingerprint, None, second_identity),
+                ]) as read_source,
+                patch.object(FRESHNESS, 'safe') as selected_path,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                changed = SimpleNamespace(**vars(original))
+                setattr(changed, field, getattr(original, field) + 100)
+                selected_path.return_value.lstat.return_value = changed
+                code = FRESHNESS.main(['--root', '.', '--path', second, '--path', first,
+                                       '--require-current'])
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(stdout.getvalue()), {
+                    'status': 'ERROR', 'error': 'index_or_source_unavailable',
+                })
+                self.assertEqual(stderr.getvalue(), '')
+                self.assertEqual(read_index.call_args_list, [call(base), call(base)])
+                self.assertEqual(read_source.call_args_list, [call(base, first), call(base, second)])
+                selected_path.assert_called_once_with(base, first)
+
+    def test_late_index_identity_change_aborts_after_source_recheck(self):
+        base = Path('synthetic-root')
+        path = '_boosterAI/observed-result.txt'
+        fingerprint = {'size': 16, 'sha256': '0' * 64}
+        source_identity = (1, 2, 16, 5)
+        original_index = (1, 3, 64, 7)
+        state = ({'entries': [{'path': path, **fingerprint}]}, b'index snapshot', original_index)
+        source = SimpleNamespace(st_dev=1, st_ino=2, st_size=16, st_mtime_ns=5,
+                                 st_mode=stat.S_IFREG, st_nlink=1)
+        replaced = SimpleNamespace(st_dev=1, st_ino=4, st_size=64, st_mtime_ns=7,
+                                   st_mode=stat.S_IFREG, st_nlink=1)
+        for late_index in (replaced, FileNotFoundError()):
+            with (
+                self.subTest(late_index=late_index),
+                patch.object(FRESHNESS, 'repository_root', return_value=base),
+                patch.object(FRESHNESS, 'project_index_state', return_value=state) as read_index,
+                patch.object(FRESHNESS, 'project_index_read_file',
+                             return_value=(fingerprint, None, source_identity)),
+                patch.object(FRESHNESS, 'safe') as observed_path,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                observed_path.return_value.lstat.side_effect = [source, late_index]
+                code = FRESHNESS.main(['--root', '.', '--path', path, '--require-current'])
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(stdout.getvalue()), {'status': 'ERROR', 'error': 'index_changed'})
+                self.assertEqual(stderr.getvalue(), '')
+                self.assertEqual(read_index.call_args_list, [call(base), call(base)])
+                self.assertEqual(observed_path.call_args_list, [
+                    call(base, path), call(base, FRESHNESS.PROJECT_INDEX_PATH),
+                ])
 
     def test_require_current_preserves_incomplete_comparison_errors(self):
         marker = 'synthetic-source-detail'

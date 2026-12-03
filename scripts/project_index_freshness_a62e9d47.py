@@ -3,15 +3,26 @@
 import argparse
 import json
 from pathlib import Path
+import stat
 import sys
 
 # Isolated Python does not add the entry point's directory to sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from project_tools import project_index_read_file, project_index_state, repository_root
+from project_tools import (
+    PROJECT_INDEX_PATH, project_index_identity, project_index_read_file, project_index_state,
+    repository_root, safe,
+)
 
 
 class FreshnessError(ValueError):
     """Identify an incomplete comparison with a fixed, path-free error code."""
+
+
+def _matches_file_state(info, identity):
+    """Compare the identity of an ordinary single-link file with an earlier read."""
+    return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            and not getattr(info, 'st_file_attributes', 0) & 0x400
+            and project_index_identity(info) == identity)
 
 
 def check_freshness(project, path, *additional_paths):
@@ -20,7 +31,8 @@ def check_freshness(project, path, *additional_paths):
     Every selector must exactly match a distinct, readable project-relative path
     in the index. Reject all invalid selections before reading any source.
     Return the single-entry report for one path or reports in index path order
-    for several paths. A failed read or observed index change aborts the batch.
+    for several paths. A failed read or observed change to the index or a
+    selected source aborts the comparison.
     """
     requested = (path, *additional_paths)
     if any(not isinstance(selector, str) for selector in requested):
@@ -38,22 +50,40 @@ def check_freshness(project, path, *additional_paths):
         raise FreshnessError('path_not_indexed')
 
     reports = []
+    source_states = []
     for entry in entries:
+        relative = entry['path']
         try:
-            observed, _, _ = project_index_read_file(base, entry['path'])
+            observed, _, identity = project_index_read_file(base, relative)
         except FileNotFoundError as error:
             raise FreshnessError('source_missing') from error
+        source_states.append((relative, identity))
         indexed = {'size': entry['size'], 'sha256': entry['sha256']}
         reports.append({
             'status': 'CURRENT' if observed == indexed else 'STALE',
             'scope': 'selected_index_entry',
-            'path': entry['path'],
+            'path': relative,
             'indexed': indexed,
             'observed': observed,
         })
 
     if project_index_state(base) != state:
         raise FreshnessError('index_changed')
+
+    # A source may have changed while later sources or the index were read.
+    for relative, identity in source_states:
+        info = safe(base, relative).lstat()
+        if not _matches_file_state(info, identity):
+            raise FreshnessError('index_or_source_unavailable')
+
+    # A source metadata check can overlap a later index replacement.
+    try:
+        index_info = safe(base, PROJECT_INDEX_PATH).lstat()
+    except (FileNotFoundError, ValueError) as error:
+        raise FreshnessError('index_changed') from error
+    if not _matches_file_state(index_info, state[2]):
+        raise FreshnessError('index_changed')
+
     if not additional_paths:
         return reports[0]
     return {
