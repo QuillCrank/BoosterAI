@@ -378,6 +378,9 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
         content = source.read_bytes()
         source_sha256 = hashlib.sha256(content).hexdigest()
         source_mtime_ns = source.stat().st_mtime_ns
+    overview_path = '_boosterAI/README.md'
+    overview = checked(root, overview_path)
+    require(not overview.exists() or overview.is_file(), 'workspace overview path is not a file')
     report = partials_init(root)
     owned = checked(root, '_boosterAI')
     owned.mkdir(exist_ok=True)
@@ -408,7 +411,7 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
     else:
         require(algorithm.is_file(), 'algorithm path is not a file')
         report['algorithm'] = 'preserved_existing'
-    overview = checked(root, '_boosterAI/README.md')
+    overview = checked(root, overview_path)
     if not overview.exists():
         with overview.open('x', encoding='utf-8') as stream:
             stream.write('# BoosterAI project work\n\nAlgorithm: `algorithm.md`. Functional pieces and index: `_partials/README.md`.\nKeep BoosterAI-owned evidence, handoffs and helper state here; respect the owner-selected scratch location. Existing project records and legacy partials remain authoritative in their original location.\nProject record selected at initialization: ' + (report['project_record'] or 'not selected; inspect existing records before creating another ledger') + '\n')
