@@ -371,11 +371,36 @@ def register_helper(project, name, version, source, evidence, target, source_sco
         return {'created':True, 'path':data['code'], 'metadata':data}
 
 
+def _read_helper_metadata(path):
+    """Read regular metadata up to its opening size plus one byte."""
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError('helper metadata unreadable')
+    with path.open('rb', buffering=0) as stream:
+        opening = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opening.st_mode):
+            raise ValueError('helper metadata unreadable')
+        data = bytearray()
+        remaining = opening.st_size + 1
+        while remaining:
+            chunk = stream.read(min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            data.extend(chunk)
+            remaining -= len(chunk)
+        current = os.fstat(stream.fileno())
+        require(len(data) == opening.st_size == current.st_size
+                and opening.st_mtime_ns == current.st_mtime_ns, 'invalid helper metadata')
+    return data.decode('utf-8')
+
+
 def helper_check(project, name, version):
     require(re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) is not None and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) is not None, 'invalid helper identity')
     root = workspace(project, create=False)
     version_dir = Path('helpers', name, version)
-    metadata = json.loads(safe(root, (version_dir / 'metadata.json').as_posix()).read_text(encoding='utf-8'))
+    metadata_path = safe(root, (version_dir / 'metadata.json').as_posix())
+    metadata_text = _read_helper_metadata(metadata_path)
+    # Preserve the previous text-mode newline handling before JSON decoding.
+    metadata = json.loads(metadata_text.replace('\r\n', '\n').replace('\r', '\n'))
     require(isinstance(metadata, dict) and metadata.get('format') == 'boosterai-helper-v1' and metadata.get('name') == name and metadata.get('version') == version, 'invalid helper metadata')
     require(version_dir in Path(metadata['code']).parents, 'invalid helper metadata')
     code, proof = safe(root, metadata['code']), safe(root, metadata['evidence'])

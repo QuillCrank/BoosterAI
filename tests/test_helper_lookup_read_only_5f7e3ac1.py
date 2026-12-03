@@ -6,9 +6,11 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import stat
 import sys
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +21,62 @@ PROJECT_TOOLS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PROJECT_TOOLS)
 
 
+class HelperMetadataReadBudgetTests(unittest.TestCase):
+    def test_regular_metadata_reads_only_the_opening_size_plus_one(self):
+        """Accept fragmented reads and reject bytes outside the observed file size."""
+        opening = SimpleNamespace(st_mode=stat.S_IFREG, st_size=4, st_mtime_ns=3)
+        for label, chunks, requests in (
+            ("stable", [b"  ", b"  ", b""], [call(5), call(3), call(1)]),
+            ("growing", [b"    ", b" "], [call(5), call(1)]),
+            ("truncated", [b"   ", b""], [call(5), call(2)]),
+        ):
+            with self.subTest(label=label):
+                path = MagicMock(spec=Path)
+                path.lstat.return_value = opening
+                stream = path.open.return_value.__enter__.return_value
+                stream.read.side_effect = chunks
+                with patch.object(PROJECT_TOOLS.os, "fstat", return_value=opening):
+                    if label == "stable":
+                        self.assertEqual(PROJECT_TOOLS._read_helper_metadata(path), "    ")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "^invalid helper metadata$"):
+                            PROJECT_TOOLS._read_helper_metadata(path)
+
+                path.open.assert_called_once_with("rb", buffering=0)
+                self.assertEqual(stream.read.call_args_list, requests)
+
+    def test_nonregular_metadata_stops_before_open_or_read(self):
+        """Keep the fixed lookup error when the path or opened file is nonregular."""
+        records = ROOT / "_boosterAI"
+        for mode in (stat.S_IFDIR, stat.S_IFREG):
+            with self.subTest(mode=mode):
+                path = MagicMock(spec=Path)
+                path.lstat.return_value.st_mode = mode
+                stream = path.open.return_value.__enter__.return_value
+                with (
+                    patch.object(PROJECT_TOOLS, "workspace", return_value=records),
+                    patch.object(PROJECT_TOOLS, "safe", return_value=path) as safe,
+                    patch.object(PROJECT_TOOLS.os, "fstat", return_value=SimpleNamespace(st_mode=stat.S_IFCHR)),
+                    patch.object(PROJECT_TOOLS, "sha") as digest,
+                    self.assertRaisesRegex(ValueError, "^helper metadata unreadable$"),
+                ):
+                    PROJECT_TOOLS.helper_check(ROOT, "example", "1.0.0")
+
+                if mode == stat.S_IFDIR:
+                    path.open.assert_not_called()
+                else:
+                    path.open.assert_called_once_with("rb", buffering=0)
+                stream.read.assert_not_called()
+                safe.assert_called_once_with(records, "helpers/example/1.0.0/metadata.json")
+                digest.assert_not_called()
+
+
 class HelperLookupReadOnlyTests(unittest.TestCase):
+    def setUp(self):
+        reader = patch.object(PROJECT_TOOLS, "_read_helper_metadata")
+        self.read_metadata = reader.start()
+        self.addCleanup(reader.stop)
+
     def test_missing_records_stop_before_metadata_lookup(self):
         records = Mock(spec=Path)
         records.is_dir.return_value = False
@@ -48,7 +105,7 @@ class HelperLookupReadOnlyTests(unittest.TestCase):
         records.is_dir.return_value = True
         records.mkdir.side_effect = AssertionError("helper lookup tried to create records")
         metadata_path = Mock(spec=Path)
-        metadata_path.read_text.return_value = json.dumps(metadata)
+        self.read_metadata.return_value = json.dumps(metadata)
         code_path = Mock(spec=Path)
         code_path.is_file.return_value = True
         evidence_path = Mock(spec=Path)
@@ -65,7 +122,7 @@ class HelperLookupReadOnlyTests(unittest.TestCase):
             result = PROJECT_TOOLS.helper_check(ROOT, "example", "1.0.0")
 
         records.mkdir.assert_not_called()
-        metadata_path.read_text.assert_called_once_with(encoding="utf-8")
+        self.read_metadata.assert_called_once_with(metadata_path)
         self.assertEqual(safe.call_args_list, [
             call(ROOT, "_boosterAI"),
             call(records, "helpers/example/1.0.0/metadata.json"),
@@ -97,7 +154,7 @@ class HelperLookupReadOnlyTests(unittest.TestCase):
             "helpers/example/1.0.0",
         ):
             metadata_path = Mock(spec=Path)
-            metadata_path.read_text.return_value = json.dumps({**metadata, "code": code})
+            self.read_metadata.return_value = json.dumps({**metadata, "code": code})
             with (
                 self.subTest(code=code),
                 patch.object(PROJECT_TOOLS, "workspace", return_value=records),
