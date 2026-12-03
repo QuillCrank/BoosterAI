@@ -1,4 +1,5 @@
 """Validate harness API budgets before any ownership or state-file effects."""
+from contextlib import nullcontext
 import importlib.util
 from pathlib import Path
 import unittest
@@ -76,6 +77,51 @@ class TestPathContract(unittest.TestCase):
             harness._require_test_path('tests/../example.md')
         with self.assertRaisesRegex(ValueError, 'outside protected partials directories'):
             harness._require_test_path('_boosterAI/_partials/example.md')
+
+
+class SelectedAcceptancePresence(unittest.TestCase):
+    def test_start_rejects_missing_test_before_observing_tools(self):
+        """Refuse an absent selected test before a tool read or a new state record."""
+        cards = {'task': {'depends_on': []}}
+        test = 'missing.py'
+        with patch.object(harness._STATE, 'locked', return_value=nullcontext(ROOT)), \
+             patch.object(harness._STATE, 'read', return_value=(None, None)), \
+             patch.object(harness._STATE, 'write') as write, \
+             patch.object(harness, '_source', return_value=({}, cards)), \
+             patch.object(harness, '_snapshot', return_value={test: None}), \
+             patch.object(harness, '_tool_snapshot', side_effect=AssertionError('unexpected tool read')) as tools:
+            with self.assertRaisesRegex(ValueError, '^explicit acceptance test is missing$'):
+                harness.start(ROOT, 'plan.json', 'task', test, 'Checks.test_input', 1, 10)
+
+        tools.assert_not_called()
+        write.assert_not_called()
+
+
+    def test_missing_registered_test_stops_before_observing_tools(self):
+        """Preserve the active registration when its selected test is absent."""
+        test, case = 'missing.py', 'Checks.test_input'
+        card = {'file_owners': {}, 'depends_on': []}
+        item = {'status': 'ACTIVE', 'run_id': 'run', 'card_sha256': harness._digest(card),
+                'test': test, 'case': case, 'attempts': 0, 'max_attempts': 1,
+                'timeout_seconds': 10, 'started_at': harness._now()}
+        data = {'format': harness._STATE.FORMAT, 'source': 'plan.json', 'tasks': {'task': item}, 'stopped': False}
+        before = harness._STATE._encoded(data)
+        with patch.object(harness._CORE, '_root', return_value=ROOT), \
+             patch.object(harness._STATE, 'locked', return_value=nullcontext(ROOT)), \
+             patch.object(harness._STATE, 'read', return_value=(data, before)), \
+             patch.object(harness._STATE, 'write') as write, \
+             patch.object(harness, '_source', return_value=({}, {'task': card})), \
+             patch.object(harness, '_snapshot', return_value={test: None}), \
+             patch.object(harness, '_tool_snapshot', side_effect=AssertionError('unexpected tool read')) as tools, \
+             patch.object(harness._TOOLS, 'scratch_directory', side_effect=AssertionError('unexpected scratch')) as scratch:
+            with self.assertRaisesRegex(ValueError, '^acceptance test is missing$'):
+                harness.verify(ROOT, 'plan.json', 'task', 'run', test, case)
+
+        self.assertEqual(harness._STATE._encoded(data), before)
+        tools.assert_not_called()
+        scratch.assert_not_called()
+        write.assert_not_called()
+
 
 
 if __name__ == '__main__':

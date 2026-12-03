@@ -401,8 +401,8 @@ def start(root, source, identifier, test, case, attempts, timeout, max_elapsed=3
         _require(all(_fresh(root, data['tasks'], cards, dep) for dep in card['depends_on']),
                  'prerequisite lacks fresh acceptance')
         files = _snapshot(root, card, test)
-        tools = _tool_snapshot()
         _require(files[test] is not None, 'explicit acceptance test is missing')
+        tools = _tool_snapshot()
         item = {'status': 'ACTIVE', 'run_id': uuid.uuid4().hex, 'started_at': _now(),
                 'ended_at': None, 'source_revision': bundle['source_revision'],
                 'source_sha256': bundle['source_sha256'], 'card_sha256': _digest(card),
@@ -694,8 +694,8 @@ def verify(root, source, identifier, run_id, test, case, stop_stream=None):
         _require(all(_fresh(root, data['tasks'], cards, dep) for dep in card['depends_on']),
                  'prerequisite lacks fresh acceptance')
         before = _snapshot(root, card, test)
-        tools_before = _tool_snapshot()
         _require(before[test] is not None, 'acceptance test is missing')
+        tools_before = _tool_snapshot()
         if item.get('retry_requires_change'):
             old_files = item.get('failed_files')
             old_tools = item.get('failed_tools')
