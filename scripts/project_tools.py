@@ -822,7 +822,18 @@ def archive_example(repository, source, review):
     base=repository_root(repository)
     code_path,review_path=safe(base,source),safe(base,review)
     require(code_path.is_file() and review_path.is_file(),'candidate and review must exist')
-    data=json.loads(review_path.read_text(encoding='utf-8'))
+
+    def unique_review_object(pairs):
+        """Build a review object only when its decoded keys are unique."""
+        result = {}
+        for key, value in pairs:
+            require(key not in result, 'duplicate archive review field')
+            result[key] = value
+        return result
+
+    data = json.loads(
+        review_path.read_text(encoding='utf-8'), object_pairs_hook=unique_review_object,
+    )
     require(isinstance(data,dict),'review must be object')
     gates=('rights_confirmed','privacy_reviewed','generalized','security_reviewed','real_test_verified')
     reasons=[key for key in gates if data.get(key) is not True]

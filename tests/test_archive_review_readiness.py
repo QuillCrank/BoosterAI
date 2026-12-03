@@ -51,6 +51,29 @@ class ArchiveReviewReadinessTests(unittest.TestCase):
         self.assertIs(result['published'], False)
         return result['reasons']
 
+    def test_duplicate_review_fields_stop_before_candidate_or_writer_access(self):
+        """Reject repeated decoded keys at any depth before using candidate contents."""
+        inputs = (
+            '{"note":1,"note":2}',
+            '{"extra":{"note":1,"note":2}}',
+            r'{"note":1,"\u006eote":2}',
+        )
+        code, review = Mock(), Mock()
+        code.is_file.return_value = review.is_file.return_value = True
+        paths = {'source.cs': code, 'review.json': review}
+        for payload in inputs:
+            with (
+                self.subTest(payload=payload),
+                patch.object(p, 'repository_root', return_value=Path('fixture')),
+                patch.object(p, 'safe', side_effect=lambda base, name: paths[name]),
+                patch.object(p, 'workspace', side_effect=AssertionError('writer reached')) as writer,
+            ):
+                review.read_text.return_value = payload
+                with self.assertRaisesRegex(ValueError, '^duplicate archive review field$'):
+                    p.archive_example('fixture', 'source.cs', 'review.json')
+                code.open.assert_not_called()
+                writer.assert_not_called()
+
     def test_each_unconfirmed_review_gate_prevents_writes(self):
         for gate in ('rights_confirmed', 'privacy_reviewed', 'generalized',
                      'security_reviewed', 'real_test_verified'):
