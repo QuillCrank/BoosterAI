@@ -742,14 +742,30 @@ def main():
     workspace.add_argument('--records-existing', action='append')
     workspace.add_argument('--create-records', action='store_true')
     workspace.add_argument('--schema')
-    self_check_parser = sub.add_parser('self-check')
+    self_check_parser = sub.add_parser(
+        'self-check', allow_abbrev=False, exit_on_error=False, add_help=False,
+    )
+    self_check_parser.add_argument('-h', '--help', action='store_true',
+                                   help='show this help message and exit')
     self_check_parser.add_argument('--root', action='append')
     for command in ('gc-plan', 'gc-apply'):
         child = sub.add_parser(command)
         child.add_argument('--root', required=True)
         child.add_argument('--manifest', required=True, help='root-relative JSON path')
         child.add_argument('--owner', required=True)
-    args = parser.parse_args()
+    if sys.argv[1:2] == ['self-check']:
+        try:
+            args, unknown = self_check_parser.parse_known_args(sys.argv[2:])
+        except argparse.ArgumentError:
+            self_check_parser.error('unrecognized arguments. Use --help for usage.')
+        if unknown:
+            self_check_parser.error('unrecognized arguments. Use --help for usage.')
+        if args.help:
+            self_check_parser.print_help()
+            self_check_parser.exit()
+        args.command = 'self-check'
+    else:
+        args = parser.parse_args()
     try:
         if args.command == 'runtime-check':
             requested_versions = args.requested_version or ()

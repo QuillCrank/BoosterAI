@@ -977,6 +977,38 @@ class SelfCheckRootCliTests(unittest.TestCase):
                 self.assertNotIn(first, output)
                 self.assertNotIn(second, output)
 
+    def test_abbreviated_or_unknown_options_stop_before_self_check(self):
+        marker = 'synthetic-private-option'
+        cases = (
+            ['--roo', marker],
+            [f'--roo={marker}'],
+            ['--root', 'selected package', f'--unexpected={marker}'],
+            [f'--help={marker}'],
+            [f'-h{marker}'],
+            ['--root'],
+            [f'--unexpected={marker}', '--help'],
+        )
+        for options in cases:
+            with (
+                self.subTest(options=options),
+                patch.object(sys, 'argv', ['booster.py', 'self-check', *options]),
+                patch.object(b, 'self_check', return_value={'valid': True}) as check,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    b.main()
+                self.assertEqual(error.exception.code, 2)
+                check.assert_not_called()
+                self.assertEqual(stdout.getvalue(), '')
+                output = stderr.getvalue()
+                self.assertEqual(
+                    output.partition('error:')[2].strip(),
+                    'unrecognized arguments. Use --help for usage.',
+                )
+                self.assertNotIn(marker, output)
+
+
 class SchemaStatusRootCliTests(unittest.TestCase):
     """Exercise schema-status argument selection without a workspace fixture."""
 
