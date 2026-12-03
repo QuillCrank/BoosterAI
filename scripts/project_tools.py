@@ -352,8 +352,12 @@ def log_event(project, summary, status='work', evidence=None, now=None):
                 raise ValueError('existing daily file is not owned log') from None
             require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'existing daily file is not owned log')
             if not previous.endswith(b'\n'):separator=b'\n'
+        # A failed retention scan must leave the daily status unchanged.
+        try:
+            plan,skipped=deletion_plan(root,timestamp,redact_io_errors=True)
+        except OSError:
+            raise ValueError('log retention plan unavailable') from None
         with today.open('ab') as stream:stream.write(separator+(json.dumps(entry,ensure_ascii=True)+'\n').encode('utf-8'))
-        plan,skipped=deletion_plan(root,timestamp)
     return {'log':today.relative_to(root).as_posix(),'retention_target_days':7,'plan':plan,'fingerprint':plan_fingerprint(plan),'skipped':skipped,'deleted':[],'quarantined':False,'retention_status':'NOT_DELETED_APPROVAL_REQUIRED' if plan['files'] else 'WITHIN_RETENTION','summary_recorded':False,'evidence_reference_recorded':False,'evidence_hash_recorded':False,'evidence_presence_checked':evidence_present,'evidence_authenticated':False}
 
 def helper_suffixes(root):

@@ -164,6 +164,46 @@ class DailyLogPreconditionTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), json.dumps({'error': reason}) + '\n')
                 self.assertEqual(stderr.getvalue(), '')
 
+    def test_log_retention_io_failure_does_not_open_daily_log_for_append(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        previous = b'{"format":"boosterai-log-v2"}'
+        fault = OSError(5, 'synthetic scan failure', 'fixture-path')
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        for exists in (False, True):
+            with (
+                self.subTest(existing_log=exists),
+                patch.object(sys, 'argv', argv),
+                patch.object(p, 'workspace', return_value=root),
+                patch.object(p, 'utc_now', return_value=now),
+                patch.object(p, 'locked') as acquire_lock,
+                patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+                patch.object(Path, 'mkdir'),
+                patch.object(Path, 'exists', return_value=exists),
+                patch.object(Path, 'read_bytes', autospec=True, return_value=previous) as read_daily,
+                patch.object(Path, 'open') as append,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                def fail_scan(*_args, **_kwargs):
+                    acquire_lock.return_value.__enter__.assert_called_once_with()
+                    acquire_lock.return_value.__exit__.assert_not_called()
+                    if exists:
+                        read_daily.assert_called_once_with(today)
+                    else:
+                        read_daily.assert_not_called()
+                    append.assert_not_called()
+                    raise fault
+
+                with patch.object(p, 'deletion_plan', side_effect=fail_scan) as plan:
+                    self.assertEqual(p.main(), 1)
+                plan.assert_called_once_with(root, now, redact_io_errors=True)
+                append.assert_not_called()
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': 'log retention plan unavailable'}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_log_existing_daily_read_error_rejects_before_retention_or_append(self):
         project = Path('selected-project')
         root = project / '_boosterAI'
