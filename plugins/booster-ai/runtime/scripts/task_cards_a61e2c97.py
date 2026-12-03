@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import codecs
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -99,6 +100,18 @@ def _parse_json_integer(literal):
         return int(literal)
     except ValueError:
         raise ValueError("JSON integer exceeds the supported digit limit") from None
+
+
+def _parse_json_float(literal):
+    """Decode one JSON decimal, rejecting overflow to a non-finite float."""
+    value = float(literal)
+    _require(math.isfinite(value), "non-finite JSON number")
+    return value
+
+
+def _reject_json_constant(_literal):
+    """Reject a bare non-finite number during JSON decoding."""
+    raise ValueError("non-finite JSON number")
 
 
 def _texts(value, name, *, allow_empty=True, paths=False):
@@ -440,7 +453,8 @@ def main(argv=None, *, _owned_stdout=None):
             raise ValueError("unable to read stdin") from None
         _require(remaining > 0, "input too large")
         raw = "".join(chunks)
-        request = json.loads(raw, object_pairs_hook=_unique_object)
+        request = json.loads(raw, object_pairs_hook=_unique_object,
+                             parse_float=_parse_json_float, parse_constant=_reject_json_constant)
         if args.mode == "generate":
             result = generate_cards(request)
             _require(_validation_request_fits(request, result),

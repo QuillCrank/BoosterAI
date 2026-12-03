@@ -580,6 +580,35 @@ class TaskCardStdinTests(unittest.TestCase):
         self.assertFalse(input_stream.buffer.closed)
         return result, json.loads(output.getvalue())
 
+    def test_bare_non_finite_json_constants_fail_before_schema_validation(self):
+        """Reject the decoder's nonstandard numeric literals in both modes."""
+        source = source_graph()
+        source["revision"] = "numeric-probe"
+        bundle = cards.generate_cards(source)
+        for mode, request in (("generate", source), ("validate", {"source": source, "bundle": bundle})):
+            data = json.dumps(request).encode("utf-8")
+            for token in (b"NaN", b"Infinity", b"-Infinity"):
+                with self.subTest(mode=mode, token=token):
+                    invalid = data.replace(b'"numeric-probe"', token, 1)
+                    self.assertEqual(self._call_with_character_limit(mode, invalid, len(invalid)),
+                                     (2, {"valid": False, "error": "non-finite JSON number"}))
+
+    def test_json_float_overflow_fails_before_schema_validation(self):
+        """Reject signed float overflows and retain the finite schema error."""
+        source = source_graph()
+        bundle = cards.generate_cards(source)
+        for mode, request in (("generate", source), ("validate", {"source": source, "bundle": bundle})):
+            data = json.dumps(request).encode("utf-8")
+            for token, error in (
+                (b"1.7976931348623157e308", "source revision must be nonempty text"),
+                (b"1e400", "non-finite JSON number"),
+                (b"-1e400", "non-finite JSON number"),
+            ):
+                with self.subTest(mode=mode, token=token):
+                    invalid = data.replace(b'"r1"', token, 1)
+                    self.assertEqual(self._call_with_character_limit(mode, invalid, len(invalid)),
+                                     (2, {"valid": False, "error": error}))
+
     def test_input_limit_still_counts_decoded_characters(self):
         source = source_graph()
         source["revision"] = "caf\u00e9"

@@ -56,6 +56,65 @@ class ProjectIndexReadBudgetTests(unittest.TestCase):
 
 
 class DailyLogPreconditionTests(unittest.TestCase):
+    def test_retention_planner_masks_only_selected_io_diagnostics(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        log = root / 'logs/2020-01-01.jsonl'
+        fault = OSError(5, 'synthetic read failure', 'private-test-sentinel')
+        argv = ['project_tools.py', 'plan-log-deletion', '--root', str(project)]
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(p, 'workspace', return_value=root) as workspace_root,
+            patch.object(p, 'locked') as acquire_lock,
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(p, 'log_identity', side_effect=fault),
+        ):
+            with (
+                patch.object(Path, 'iterdir', side_effect=lambda: iter((log,))),
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(p.main(), 0)
+                report = json.loads(stdout.getvalue())
+                self.assertEqual(report['plan']['files'], [])
+                self.assertEqual(report['skipped'], [{'file': log.name, 'reason': 'log record unreadable'}])
+                self.assertEqual(report['deleted'], [])
+                self.assertFalse(report['approval_required'])
+                self.assertEqual(report['status'], 'NO_EXPIRED_OWNED_LOGS')
+                self.assertEqual(stderr.getvalue(), '')
+                expected = [{'file': log.name, 'reason': str(fault)}]
+                self.assertEqual(p.deletion_plan(root, p.utc_now())[1], expected)
+                self.assertEqual(p.plan_logs(project)['skipped'], expected)
+
+            unavailable = json.dumps({'error': 'log deletion plan unavailable'}) + '\n'
+            with (
+                patch.object(Path, 'iterdir', side_effect=fault),
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(p.main(), 1)
+                self.assertEqual(stdout.getvalue(), unavailable)
+                self.assertEqual(stderr.getvalue(), '')
+                with self.assertRaises(OSError):
+                    p.plan_logs(project)
+
+            acquire_lock.reset_mock()
+            workspace_root.side_effect = fault
+            with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                self.assertEqual(p.main(), 1)
+                self.assertEqual(stdout.getvalue(), unavailable)
+                self.assertEqual(stderr.getvalue(), '')
+                acquire_lock.assert_not_called()
+            workspace_root.side_effect = None
+
+            reason = 'legacy lock or incomplete project-tools guard is present'
+            acquire_lock.side_effect = FileExistsError(reason)
+            with redirect_stdout(StringIO()) as stdout, redirect_stderr(StringIO()) as stderr:
+                self.assertEqual(p.main(), 1)
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': reason}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_log_existing_daily_read_error_rejects_before_retention_or_append(self):
         project = Path('selected-project')
         root = project / '_boosterAI'
