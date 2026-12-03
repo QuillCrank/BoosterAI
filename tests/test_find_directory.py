@@ -19,6 +19,28 @@ finder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(finder)
 
 
+class DirectoryFinderNameValidationTests(unittest.TestCase):
+    def test_invalid_names_never_enumerate_drives(self):
+        """Invalid literal names fail before the broad-scope OS lookup."""
+        cases = ('', '.', '..', 'nested/folder', 'nested\\folder', '\0')
+        for name in cases:
+            with self.subTest(name=name):
+                out, err = StringIO(), StringIO()
+                with (
+                    patch.object(finder, 'windows_local_drives', side_effect=AssertionError('drive enumeration called')) as drives,
+                    patch.object(finder, 'find_named_directories',
+                                 side_effect=AssertionError('traversal called')) as search,
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                ):
+                    self.assertEqual(finder.main(['--name', name, '--all-local-drives']), 2)
+                drives.assert_not_called()
+                search.assert_not_called()
+                self.assertEqual(out.getvalue(), '')
+                self.assertEqual(json.loads(err.getvalue()),
+                                 {'error': 'name must be a single nonempty directory name'})
+
+
 class DirectoryFinderTests(unittest.TestCase):
     def setUp(self):
         self.root = workspace(self)
@@ -53,6 +75,13 @@ class DirectoryFinderTests(unittest.TestCase):
         data = json.loads(missing.stdout)
         self.assertFalse(data['complete'])
         self.assertEqual(data['error_count'], 1)
+
+    def test_invalid_name_cli_retains_fixed_diagnostic(self):
+        """The real CLI refuses a nonliteral name without accessing a missing root."""
+        result = self.cli('--root', self.root / 'absent', '--name', 'nested/folder')
+        self.assertEqual((result.returncode, result.stdout), (2, ''))
+        self.assertEqual(json.loads(result.stderr),
+                         {'error': 'name must be a single nonempty directory name'})
 
     def test_invalid_directory_name_is_rejected(self):
         result = self.cli('--root', self.root, '--name', '../SampleFolder')

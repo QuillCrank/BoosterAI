@@ -8,6 +8,12 @@ import stat
 import sys
 
 
+def _require_literal_name(name):
+    """Reject invalid literal directory names before inspecting search scope."""
+    if not isinstance(name, str) or not name or name in ('.', '..') or any(c in name for c in ('/', '\\', '\0')):
+        raise ValueError('name must be a single nonempty directory name')
+
+
 def find_named_directories(roots, name):
     """Find an exact folder name below the selected roots without modifying files.
 
@@ -15,8 +21,7 @@ def find_named_directories(roots, name):
     the total error count and skipped-link count. Inaccessible entries or links
     make the result incomplete; symbolic links and junctions are not traversed.
     """
-    if not isinstance(name, str) or not name or name in ('.', '..') or any(c in name for c in ('/', '\\', '\0')):
-        raise ValueError('name must be a single nonempty directory name')
+    _require_literal_name(name)
     if not roots:
         raise ValueError('at least one search root is required')
 
@@ -155,6 +160,7 @@ def main(argv=None):
     scope.add_argument('--all-local-drives', action='store_true', help='scan mounted local Windows drives')
     args = parser.parse_args(argv)
     try:
+        _require_literal_name(args.name)
         roots = windows_local_drives() if args.all_local_drives else args.root
         result = find_named_directories(roots, args.name)
         result = {'name': args.name, 'roots': roots, **result}
