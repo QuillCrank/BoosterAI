@@ -1,7 +1,9 @@
 """Validate harness API budgets before any ownership or state-file effects."""
 from contextlib import nullcontext
 import importlib.util
+import io
 from pathlib import Path
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -27,7 +29,39 @@ class InputLimits(unittest.TestCase):
                                           'Example.test_case', **values)
                         lock.assert_not_called()
 
+    def test_conflicting_cli_budgets_do_not_register(self):
+        """Refuse unequal repeats in either order before dispatch."""
+        argv = ['--root', '.', '--source', 'plan.json', 'start', '--task', 'item',
+                '--test', 'acceptance.py', '--case', 'Checks.test_sample']
+        for option in ('--max-attempts', '--timeout', '--max-elapsed'):
+            for first, second in (('1', '2'), ('2', '1')):
+                with self.subTest(option=option, first=first):
+                    stderr = io.StringIO()
+                    with (patch.object(harness, 'start', return_value={'status': 'ACTIVE'}) as start,
+                          patch.object(sys, 'stdout', io.StringIO()),
+                          patch.object(sys, 'stderr', stderr),
+                          self.assertRaises(SystemExit) as exit_status):
+                        harness.main([*argv, option, first, option, second])
+                    start.assert_not_called()
+                    self.assertEqual(exit_status.exception.code, 2)
+                    self.assertTrue(stderr.getvalue().splitlines()[-1].endswith(
+                        f': error: conflicting {option} values'))
 
+    def test_ordinary_cli_budgets_keep_dispatch_values(self):
+        """Preserve defaults, single overrides and numerically equal repeats."""
+        argv = ['--root', '.', '--source', 'plan.json', 'start', '--task', 'item',
+                '--test', 'acceptance.py', '--case', 'Checks.test_sample']
+        options = ['--max-attempts', '2', '--timeout', '30', '--max-elapsed', '1800']
+        equal = ['--max-attempts=02', '--timeout=030', '--max-elapsed=01800']
+        for extra, budgets in (([], (3, 60, 3600)),
+                               (options, (2, 30, 1800)),
+                               (options + equal, (2, 30, 1800))):
+            with self.subTest(extra=extra):
+                with (patch.object(harness, 'start', return_value={'status': 'ACTIVE'}) as start,
+                      patch.object(sys, 'stdout', io.StringIO())):
+                    self.assertEqual(harness.main([*argv, *extra]), 0)
+                start.assert_called_once_with('.', 'plan.json', 'item', 'acceptance.py',
+                                              'Checks.test_sample', *budgets)
 
 
 class IntegerBoundaries(unittest.TestCase):
