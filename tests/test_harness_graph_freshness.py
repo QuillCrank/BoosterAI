@@ -1,8 +1,10 @@
 """In-memory graph freshness regressions; no verifier processes or cleanup."""
+from hashlib import sha256
 import importlib.util
+from io import BytesIO
 from pathlib import Path
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('graph_freshness', ROOT / 'scripts/harness_5b7e9c31.py')
@@ -80,6 +82,38 @@ class GraphFreshness(unittest.TestCase):
             self.assertTrue(h._fresh(ROOT, data['tasks'], cards, 'base', visited))
             self.assertEqual(files.call_count, 2)
         self.assertEqual(visited, set())
+
+
+class HarnessSourceBudget(unittest.TestCase):
+    def test_normal_source_bounds_both_provenance_hashes(self):
+        raw = b'{}'
+        path = Mock(spec=Path, suffix='.json')
+        path.stat.return_value.st_size = len(raw)
+        path.open.return_value = BytesIO(raw)
+        bundle = {'cards': []}
+        with (patch.object(h._CORE, '_path', return_value=(path, True)),
+              patch.object(h._CORE, '_read_hash', return_value=sha256(raw).hexdigest()) as digest,
+              patch.object(h._CARDS, 'generate_cards', return_value=bundle),
+              patch.object(h._CARDS, 'validate_cards') as validate):
+            self.assertEqual(h._source(ROOT, 'plan.json'), (bundle, {}))
+        path.open.assert_called_once_with('rb')
+        self.assertEqual(digest.call_args_list, [
+            call(ROOT, 'plan.json', max_bytes=h._MAX_SOURCE),
+            call(ROOT, 'plan.json', max_bytes=h._MAX_SOURCE),
+        ])
+        validate.assert_called_once_with({}, bundle)
+
+    def test_refused_first_hash_does_not_open_or_parse_source(self):
+        path = Mock(spec=Path)
+        path.stat.return_value.st_size = h._MAX_SOURCE
+        with (patch.object(h._CORE, '_path', return_value=(path, True)),
+              patch.object(h._CORE, '_read_hash', return_value=None) as digest,
+              patch.object(h._CARDS, 'generate_cards') as generate):
+            with self.assertRaisesRegex(ValueError, '^source changed while reading$'):
+                h._source(ROOT, 'plan.json')
+        digest.assert_called_once_with(ROOT, 'plan.json', max_bytes=h._MAX_SOURCE)
+        path.open.assert_not_called()
+        generate.assert_not_called()
 
 
 if __name__ == '__main__':
