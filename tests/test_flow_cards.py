@@ -368,6 +368,23 @@ class FlowCardTests(unittest.TestCase):
             with self.subTest(document=document), self.assertRaises(ValueError):
                 flow.generate_drafts(document)
 
+    def test_cli_reports_stdin_read_failure_as_json(self):
+        """An inherited write-only descriptor fails through the normal CLI."""
+        script = ROOT / "scripts" / "flow_cards_f930b1a6.py"
+        with (self.workspace / "write-only-input").open("xb") as source:
+            for mode in ("drafts", "audit", "preview", "bind"):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(
+                        [sys.executable, "-I", "-S", "-B", str(script), mode],
+                        cwd=ROOT, stdin=source, capture_output=True, timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr.decode("utf-8", "replace"))
+                    self.assertEqual(result.stderr, b"")
+                    self.assertEqual(result.stdout.splitlines(), [
+                        b'{"valid": false, "error": "unable to read stdin"}',
+                    ])
+
+
     def test_cli_decodes_utf8_bytes_without_console_codepage_conversion(self):
         """A real CLI process preserves the supplied UTF-8 source and rejects invalid bytes."""
         document = SYNTHETIC_DOCUMENT.replace("A[Inspect]", "A[Inspect café — state]")
