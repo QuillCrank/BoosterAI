@@ -1646,6 +1646,44 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout);self.assertTrue(json.loads(result.stdout)['valid'])
 
 
+class InitializerWorkspaceDirectoryKindCliTests(unittest.TestCase):
+    def test_existing_non_directory_workspace_stops_before_child_access_and_writes(self):
+        root = Path('selected-project')
+        owned = root / '_boosterAI'
+        cases = (
+            ('partials-init', []),
+            ('workspace-init', ['--create-records']),
+            ('workspace-init', ['--schema', 'source.md']),
+        )
+        for command, options in cases:
+            argv = ['booster.py', command, '--root', str(root), *options]
+            with (
+                self.subTest(command=command, options=options),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, 'checked_root', return_value=root) as checked_root,
+                patch.object(b, 'checked', side_effect=lambda base, name: base / name) as checked,
+                patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == owned),
+                patch.object(Path, 'is_dir', autospec=True, return_value=False) as is_dir,
+                patch.object(Path, 'lstat') as lstat,
+                patch.object(Path, 'mkdir') as mkdir,
+                patch.object(Path, 'open') as open_file,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                checked_root.assert_called_once_with(str(root))
+                checked.assert_called_once_with(root, '_boosterAI')
+                is_dir.assert_called_once_with(owned)
+                lstat.assert_not_called()
+                mkdir.assert_not_called()
+                open_file.assert_not_called()
+                self.assertEqual(
+                    stdout.getvalue(),
+                    json.dumps({'error': 'BoosterAI workspace path is not a directory'}) + '\n',
+                )
+                self.assertEqual(stderr.getvalue(), '')
+
+
 class WorkspaceInitAlgorithmKindCliTests(unittest.TestCase):
     def test_existing_nonfile_algorithm_stops_before_scaffold_and_record_creation(self):
         root = Path('selected-project')

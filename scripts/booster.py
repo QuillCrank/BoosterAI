@@ -285,6 +285,11 @@ def collect(root, manifest_path, owner, apply=False):
     return report
 
 
+def _check_workspace_directory(root):
+    owned = checked(root, '_boosterAI')
+    require(not owned.exists() or owned.is_dir(), 'BoosterAI workspace path is not a directory')
+
+
 def partials_init(root):
     """Create the standard nested partials index without modifying existing work.
 
@@ -299,6 +304,7 @@ def partials_init(root):
     Unsafe nested paths or filesystem errors fail without replacing prior files.
     """
     root = checked_root(root)
+    _check_workspace_directory(root)
     legacy = root / '_partials'
     try:
         legacy.lstat()
@@ -346,6 +352,7 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
     require(records_existing != '', 'empty project record selector')
     require(not (records_existing and create_records), 'choose existing or new records, not both')
     root = checked_root(root)
+    _check_workspace_directory(root)
     record = None
     create_record = False
     if records_existing:
