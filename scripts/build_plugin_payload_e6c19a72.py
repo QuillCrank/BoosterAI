@@ -20,7 +20,8 @@ import zipfile
 
 FORMAT = "boosterai-plugin-runtime-v1"
 INPUT_LIMIT = 16 * 1024 * 1024
-# Match the shipped verifier's per-file runtime limit.
+# Match the shipped verifier's manifest and per-file runtime limits.
+RUNTIME_MANIFEST_LIMIT = 1024 * 1024
 RUNTIME_FILE_LIMIT = 8 * 1024 * 1024
 HASH = re.compile(r"[0-9a-f]{64}")
 PATH_COMPONENT = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*")
@@ -165,6 +166,8 @@ def build_payload(raw, recipe_hash, envelope_hash=None):
         raise ValueError("invalid recipe membership")
 
     recipe = canonical_json(manifest)
+    if len(recipe) > RUNTIME_MANIFEST_LIMIT:
+        raise ValueError("runtime manifest exceeds the size limit")
     if hashlib.sha256(recipe).hexdigest() != recipe_hash:
         raise ValueError("recipe pin mismatch")
 

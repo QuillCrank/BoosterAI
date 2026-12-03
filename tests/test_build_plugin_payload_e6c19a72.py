@@ -217,6 +217,32 @@ raise SystemExit(code)
             for path, content in self.files.items():
                 self.assertEqual(archive.read(f'runtime/{path}'), content.encode('utf-8'))
 
+    def test_limits_canonical_runtime_manifest_size(self):
+        limit = 1024 * 1024
+        stems = [f'file-{i:04x}-' for i in range(4096)]
+        minimal = manifest_for({stem + '.txt': '' for stem in stems})
+        base_size = len(canonical_manifest(minimal))
+        for size in (limit, limit + 1):
+            with self.subTest(manifest_bytes=size):
+                padding, remainder = divmod(size - base_size, len(stems))
+                files = {
+                    stem + 'x' * (padding + (index < remainder)) + '.txt': ''
+                    for index, stem in enumerate(stems)
+                }
+                manifest = manifest_for(files)
+                recipe = canonical_manifest(manifest)
+                self.assertEqual(len(recipe), size)
+                request = request_bytes(manifest, files)
+                pin = sha256(recipe).hexdigest()
+                if size > limit:
+                    self.assert_rejected(request, PIN_OPTION, pin)
+                else:
+                    result = self.run_builder(request, PIN_OPTION, pin)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stderr, b'')
+                    with ZipFile(BytesIO(result.stdout)) as archive:
+                        self.assertEqual(archive.read('runtime/manifest.json'), recipe)
+
     def test_runtime_member_limit_counts_utf8_bytes(self):
         """Accept the last verifier-compatible byte and reject the first excess byte."""
         limit = 8 * 1024 * 1024
