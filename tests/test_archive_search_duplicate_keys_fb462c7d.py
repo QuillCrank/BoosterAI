@@ -19,7 +19,8 @@ class ArchiveSearchDuplicateKeysTest(unittest.TestCase):
     @contextmanager
     def archive_index(self, payload):
         index = Mock(spec_set=Path)
-        index.exists.return_value = payload is not None
+        if payload is None:
+            index.stat.side_effect = FileNotFoundError
         with BytesIO(payload or b'') as buffer:
             stream = Mock(wraps=buffer)
             index.open.return_value = nullcontext(stream)
@@ -120,6 +121,20 @@ class ArchiveSearchDuplicateKeysTest(unittest.TestCase):
         with self.archive_index(None) as (path, _):
             self.assertEqual(project_tools.archive_search(VIRTUAL_ROOT), EMPTY_RESULTS)
             path.open.assert_not_called()
+
+    def test_index_io_failures_use_a_fixed_diagnostic(self):
+        cases = (
+            ('stat', PermissionError),
+            ('open', IsADirectoryError),
+            ('open', FileNotFoundError),
+            ('read', OSError),
+        )
+        for operation, error in cases:
+            with self.subTest(operation=operation, error=error), self.archive_index(b'') as (path, stream):
+                target = stream if operation == 'read' else path
+                getattr(target, operation).side_effect = error('system detail')
+                with self.assertRaisesRegex(ValueError, '^archive index unreadable$'):
+                    project_tools.archive_search(VIRTUAL_ROOT)
 
 
 if __name__ == '__main__':
