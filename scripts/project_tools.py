@@ -342,6 +342,7 @@ def log_event(project, summary, status='work', evidence=None, now=None):
         today=safe(root,'logs/'+timestamp.date().isoformat()+'.jsonl')
         separator=b''
         if today.exists():
+            require(today.is_file(),'existing daily file is not owned log')
             try:
                 previous=today.read_bytes()
             except OSError:

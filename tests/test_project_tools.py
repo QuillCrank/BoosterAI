@@ -164,6 +164,36 @@ class DailyLogPreconditionTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), json.dumps({'error': reason}) + '\n')
                 self.assertEqual(stderr.getvalue(), '')
 
+    def test_log_non_file_daily_target_rejects_before_read_or_retention(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(p, 'workspace', return_value=root),
+            patch.object(p, 'utc_now', return_value=now),
+            patch.object(p, 'locked'),
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'mkdir'),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'is_file', autospec=True, return_value=False) as is_file,
+            patch.object(Path, 'read_bytes') as read_daily,
+            patch.object(p, 'deletion_plan') as plan,
+            patch.object(Path, 'open') as append,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(p.main(), 1)
+            is_file.assert_called_once_with(today)
+            read_daily.assert_not_called()
+            plan.assert_not_called()
+            append.assert_not_called()
+
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'existing daily file is not owned log'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
     def test_log_retention_io_failure_does_not_open_daily_log_for_append(self):
         project = Path('selected-project')
         root = project / '_boosterAI'
@@ -182,6 +212,7 @@ class DailyLogPreconditionTests(unittest.TestCase):
                 patch.object(p, 'safe', side_effect=lambda base, name: base / name),
                 patch.object(Path, 'mkdir'),
                 patch.object(Path, 'exists', return_value=exists),
+                patch.object(Path, 'is_file', return_value=True),
                 patch.object(Path, 'read_bytes', autospec=True, return_value=previous) as read_daily,
                 patch.object(Path, 'open') as append,
                 redirect_stdout(StringIO()) as stdout,
@@ -219,6 +250,7 @@ class DailyLogPreconditionTests(unittest.TestCase):
             patch.object(p, 'safe', side_effect=lambda base, name: base / name),
             patch.object(Path, 'mkdir'),
             patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'is_file', return_value=True),
             patch.object(Path, 'read_bytes', autospec=True) as read_daily,
             patch.object(p, 'deletion_plan') as plan,
             patch.object(Path, 'open') as append,
