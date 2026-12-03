@@ -757,7 +757,10 @@ def main():
             root = roots[0] if roots else str(Path(__file__).resolve().parents[1])
             result = self_check(root)
         elif args.command == 'validate':
-            plan_text = Path(args.plan).read_text(encoding='utf-8-sig')
+            try:
+                plan_text = Path(args.plan).read_text(encoding='utf-8-sig')
+            except OSError:
+                raise ValueError('plan file unreadable') from None
             try:
                 plan = json.loads(plan_text, object_pairs_hook=unique_json_object,
                                   parse_constant=reject_json_constant)
