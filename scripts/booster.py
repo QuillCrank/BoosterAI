@@ -381,6 +381,9 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
     overview_path = '_boosterAI/README.md'
     overview = checked(root, overview_path)
     require(not overview.exists() or overview.is_file(), 'workspace overview path is not a file')
+    if not schema:
+        algorithm = checked(root, algorithm_path)
+        require(not algorithm.exists() or algorithm.is_file(), 'algorithm path is not a file')
     report = partials_init(root)
     owned = checked(root, '_boosterAI')
     owned.mkdir(exist_ok=True)

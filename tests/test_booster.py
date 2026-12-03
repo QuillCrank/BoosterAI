@@ -1646,6 +1646,33 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout);self.assertTrue(json.loads(result.stdout)['valid'])
 
 
+class WorkspaceInitAlgorithmKindCliTests(unittest.TestCase):
+    def test_existing_nonfile_algorithm_stops_before_scaffold_and_record_creation(self):
+        root = Path('selected-project')
+        algorithm = root / '_boosterAI/algorithm.md'
+        argv = ['booster.py', 'workspace-init', '--root', str(root), '--create-records']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(b, 'checked_root', return_value=root),
+            patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == algorithm),
+            patch.object(Path, 'is_file', autospec=True, return_value=False) as is_file,
+            patch.object(b, 'partials_init', return_value={}) as partials_init,
+            patch.object(Path, 'mkdir') as mkdir,
+            patch.object(Path, 'open') as open_file,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(b.main(), 1)
+
+        is_file.assert_called_once_with(algorithm)
+        partials_init.assert_not_called()
+        mkdir.assert_not_called()
+        open_file.assert_not_called()
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'algorithm path is not a file'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
+
 class WorkspaceInitOverviewKindCliTests(unittest.TestCase):
     def test_existing_nonfile_overview_stops_before_scaffold_and_record_creation(self):
         root = Path('selected-project')
