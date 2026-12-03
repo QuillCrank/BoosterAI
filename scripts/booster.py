@@ -36,6 +36,14 @@ def reject_json_constant(_value):
     raise ValueError('non-finite JSON number')
 
 
+def parse_json_integer(text):
+    """Decode a JSON integer using the interpreter's current digit limit."""
+    try:
+        return int(text)
+    except ValueError:
+        raise ValueError('JSON integer exceeds the supported digit limit') from None
+
+
 def _read_complete_text(path, encoding, changed_message):
     """Return complete bytes, decoded text and opening metadata for a document."""
     with path.open('rb') as stream:
@@ -853,6 +861,7 @@ def main():
                 raise ValueError('plan file unreadable') from None
             try:
                 plan = json.loads(plan_text, object_pairs_hook=unique_json_object,
+                                  parse_int=parse_json_integer,
                                   parse_constant=reject_json_constant)
             except RecursionError:
                 raise ValueError('plan JSON nesting is too deep') from None

@@ -117,6 +117,36 @@ class PlanTests(unittest.TestCase):
         duplicate = r'{"value": 1, "v\u0061lue": 2}'
         self.assertEqual(validate_metadata(duplicate), (1, {'error': 'duplicate JSON object key'}))
 
+    def test_validate_cli_reports_integer_digit_limit(self):
+        get_limit = getattr(sys, 'get_int_max_str_digits', None)
+        if get_limit is None or not get_limit():
+            self.skipTest('Python integer conversion limit is unavailable or disabled')
+
+        digits = '9' * get_limit()
+        overflow = digits + '9'
+        valid = {'valid': True, 'ready': ['a'], 'evidence_authenticated': False}
+        error = {'error': 'JSON integer exceeds the supported digit limit'}
+        cases = (
+            (digits, 0, valid),
+            ('-' + digits, 0, valid),
+            (json.dumps(overflow), 0, valid),
+            (json.dumps("-" + overflow), 0, valid),
+            (overflow, 1, error),
+            ('{"values": [-' + overflow + ']}', 1, error),
+        )
+        plan_path = ROOT / 'virtual-plan.json'
+        plan_prefix = json.dumps(plan())[:-1] + ', "metadata": '
+        for index, (token, expected_exit, expected_output) in enumerate(cases):
+            with (self.subTest(case=index),
+                  patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
+                  patch.object(b, '_read_plan_text', return_value=plan_prefix + token + '}') as read,
+                  redirect_stdout(io.StringIO()) as stdout,
+                  redirect_stderr(io.StringIO()) as stderr):
+                status = b.main()
+                read.assert_called_once_with(plan_path)
+                self.assertEqual((status, json.loads(stdout.getvalue())), (expected_exit, expected_output))
+                self.assertEqual(stderr.getvalue(), '')
+
     def test_validate_cli_reports_unreadable_plan(self):
         plan_path = ROOT / 'virtual-plan.json'
         for read_error in (FileNotFoundError('private missing path'), PermissionError('private directory detail')):
