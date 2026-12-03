@@ -146,6 +146,12 @@ class _FinderArgumentParser(argparse.ArgumentParser):
             self.exit(2)
 
 
+def _report_interruption():
+    """Report that argument selection or search was interrupted."""
+    print(json.dumps({'error': 'search interrupted; results are incomplete'}), file=sys.stderr)
+    return 130
+
+
 def main(argv=None):
     """Parse the requested scope, execute a read-only search and emit JSON results.
 
@@ -153,12 +159,26 @@ def main(argv=None):
     invalid, incomplete or unwritable results, and 130 when interrupted.
     Roots must be explicit. Imported callers control stdout buffering.
     """
-    parser = _FinderArgumentParser(description='Find a folder by its exact name without following links.')
-    parser.add_argument('--name', required=True, help='exact folder name')
-    scope = parser.add_mutually_exclusive_group(required=True)
-    scope.add_argument('--root', action='append', metavar='PATH', help='authorized root; repeat for multiple roots')
-    scope.add_argument('--all-local-drives', action='store_true', help='scan mounted local Windows drives')
-    args = parser.parse_args(argv)
+    try:
+        parser = _FinderArgumentParser(description='Find a folder by its exact name without following links.')
+        parser.add_argument('--name', required=True, help='exact folder name')
+        scope = parser.add_mutually_exclusive_group(required=True)
+        scope.add_argument('--root', action='append', metavar='PATH', help='authorized root; repeat for multiple roots')
+        scope.add_argument('--all-local-drives', action='store_true', help='scan mounted local Windows drives')
+        arguments = list(sys.argv[1:] if argv is None else argv)
+        unexpected_message = 'unrecognized arguments. Use --help for usage.'
+        # Redact an empty long option name before argparse can treat it as ambiguous.
+        for argument in arguments:
+            if argument == '--':
+                break
+            if argument.startswith('--='):
+                parser.error(unexpected_message)
+        args, unexpected = parser.parse_known_args(arguments)
+        if unexpected:
+            parser.error(unexpected_message)
+    except KeyboardInterrupt:
+        return _report_interruption()
+
     try:
         _require_literal_name(args.name)
         roots = windows_local_drives() if args.all_local_drives else args.root
@@ -180,8 +200,7 @@ def main(argv=None):
         print(json.dumps({'error': str(error)}, ensure_ascii=True), file=sys.stderr)
         return 2
     except KeyboardInterrupt:
-        print(json.dumps({'error': 'search interrupted; results are incomplete'}), file=sys.stderr)
-        return 130
+        return _report_interruption()
 
 
 if __name__ == '__main__':

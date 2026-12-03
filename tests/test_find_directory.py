@@ -19,6 +19,59 @@ finder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(finder)
 
 
+class DirectoryFinderArgumentTests(unittest.TestCase):
+    def test_interrupted_argument_selection_reports_incomplete_search(self):
+        args = ['--name', 'SampleFolder', '--root', 'references']
+        for phase in ('__init__', 'parse_known_args'):
+            with (
+                self.subTest(phase=phase),
+                patch.object(finder.argparse.ArgumentParser, phase, side_effect=KeyboardInterrupt),
+                patch.object(finder, 'find_named_directories', side_effect=AssertionError) as search,
+                patch.object(finder, 'windows_local_drives', side_effect=AssertionError) as drives,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(finder.main(args), 130)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(json.loads(stderr.getvalue()),
+                             {'error': 'search interrupted; results are incomplete'})
+            search.assert_not_called()
+            drives.assert_not_called()
+
+    def test_unknown_arguments_are_redacted_before_search(self):
+        """Reject extra arguments without printing them or inspecting roots."""
+        value = 'SyntheticUnusedValue'
+        selected = ['--name', 'SampleFolder', '--root', 'owned-root']
+        option = '--synthetic-option'
+        cases = (
+            [*selected, option + '=' + value],
+            [option, value, *selected],
+            [*selected, value],
+            [*selected, '--', value],
+            [*selected, '--=' + value],
+            [*selected, '--name', 'OtherFolder', option + '=' + value],
+        )
+        for args in cases:
+            with (
+                self.subTest(args=args),
+                patch.object(finder, 'find_named_directories', side_effect=AssertionError) as search,
+                patch.object(finder, 'windows_local_drives', side_effect=AssertionError) as drives,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as status:
+                    finder.main(args)
+            self.assertEqual(status.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            output = stderr.getvalue()
+            self.assertTrue(output.splitlines()[-1].endswith(
+                ': error: unrecognized arguments. Use --help for usage.'))
+            self.assertNotIn(value, output)
+            self.assertNotIn(option, output)
+            search.assert_not_called()
+            drives.assert_not_called()
+
+
 class DirectoryFinderNameValidationTests(unittest.TestCase):
     def test_invalid_names_never_enumerate_drives(self):
         """Invalid literal names fail before the broad-scope OS lookup."""
