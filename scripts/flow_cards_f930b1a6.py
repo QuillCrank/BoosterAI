@@ -288,7 +288,9 @@ def main(argv=None, *, _owned_stdout=None):
             _require(_audit_request_fits(raw, result),
                      "source and draft exceed compact audit request limit")
         else:
-            request = json.loads(raw, object_pairs_hook=_TASKS._unique_object)
+            request = json.loads(raw, object_pairs_hook=_TASKS._unique_object,
+                                 parse_float=_TASKS._parse_json_float,
+                                 parse_constant=_TASKS._reject_json_constant)
             fields = {"audit": {"document", "bundle"},
                       "preview": {"document", "transitions"},
                       "bind": {"document", "bundle", "node_id", "slices"}}[args.mode]
