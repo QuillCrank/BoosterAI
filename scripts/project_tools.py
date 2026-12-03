@@ -374,8 +374,10 @@ def register_helper(project, name, version, source, evidence, target, source_sco
 def helper_check(project, name, version):
     require(re.fullmatch(r'[a-z][a-z0-9-]{0,63}', name) is not None and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version) is not None, 'invalid helper identity')
     root = workspace(project, create=False)
-    metadata = json.loads(safe(root, 'helpers/' + name + '/' + version + '/metadata.json').read_text(encoding='utf-8'))
+    version_dir = Path('helpers', name, version)
+    metadata = json.loads(safe(root, (version_dir / 'metadata.json').as_posix()).read_text(encoding='utf-8'))
     require(isinstance(metadata, dict) and metadata.get('format') == 'boosterai-helper-v1' and metadata.get('name') == name and metadata.get('version') == version, 'invalid helper metadata')
+    require(version_dir in Path(metadata['code']).parents, 'invalid helper metadata')
     code, proof = safe(root, metadata['code']), safe(root, metadata['evidence'])
     require(code.is_file() and sha(code) == metadata['code_sha256'], 'helper code changed')
     require(proof.is_file() and sha(proof) == metadata['evidence_sha256'], 'helper evidence missing or changed')
