@@ -74,6 +74,29 @@ class ArchiveReviewReadinessTests(unittest.TestCase):
                 code.open.assert_not_called()
                 writer.assert_not_called()
 
+    def test_bare_non_json_numbers_stop_before_candidate_or_writer_access(self):
+        """Reject each bare JSON extension before using candidate contents."""
+        inputs = (
+            '{"metadata":NaN}',
+            '{"metadata":{"value":Infinity}}',
+            '{"metadata":[0,-Infinity]}',
+        )
+        code, review = Mock(), Mock()
+        code.is_file.return_value = review.is_file.return_value = True
+        paths = {'source.cs': code, 'review.json': review}
+        for payload in inputs:
+            with (
+                self.subTest(payload=payload),
+                patch.object(p, 'repository_root', return_value=Path('fixture')),
+                patch.object(p, 'safe', side_effect=lambda base, name: paths[name]),
+                patch.object(p, 'workspace', side_effect=AssertionError('writer reached')) as writer,
+            ):
+                review.read_text.return_value = payload
+                with self.assertRaisesRegex(ValueError, '^non-finite JSON number$'):
+                    p.archive_example('fixture', 'source.cs', 'review.json')
+                code.open.assert_not_called()
+                writer.assert_not_called()
+
     def test_each_unconfirmed_review_gate_prevents_writes(self):
         for gate in ('rights_confirmed', 'privacy_reviewed', 'generalized',
                      'security_reviewed', 'real_test_verified'):

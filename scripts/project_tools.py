@@ -832,7 +832,9 @@ def archive_example(repository, source, review):
         return result
 
     data = json.loads(
-        review_path.read_text(encoding='utf-8'), object_pairs_hook=unique_review_object,
+        review_path.read_text(encoding='utf-8'),
+        object_pairs_hook=unique_review_object,
+        parse_constant=profile.reject_non_finite_number,
     )
     require(isinstance(data,dict),'review must be object')
     gates=('rights_confirmed','privacy_reviewed','generalized','security_reviewed','real_test_verified')
