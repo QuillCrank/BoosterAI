@@ -448,10 +448,18 @@ def repository_root(repository):
 def archive_search(repository, query='', category=None, tag=None, include_related=True):
     """Search current archive metadata without opening or executing archived code."""
     base=repository_root(repository)
-    directory=safe(base,'solutions')
     results=[];related_by_record={}
-    index=safe(base,'solutions/index.json')
-    if not index.exists():return {'results':results,'related_files_by_record':related_by_record,'savings_measured':False}
+    limit = profile.MAX_INDEX_BYTES
+    try:
+        index = safe(base, 'solutions/index.json')
+        try:
+            index.stat()
+        except FileNotFoundError:
+            return {'results':results,'related_files_by_record':related_by_record,'savings_measured':False}
+        with index.open('rb') as stream:
+            raw = stream.read(limit + 1)
+    except OSError:
+        raise ValueError('archive index unreadable') from None
 
     def unique_index_object(pairs):
         result = {}
@@ -460,9 +468,6 @@ def archive_search(repository, query='', category=None, tag=None, include_relate
             result[name] = value
         return result
 
-    limit = profile.MAX_INDEX_BYTES
-    with index.open('rb') as stream:
-        raw = stream.read(limit + 1)
     require(len(raw) <= limit, 'archive index too large')
     try:
         data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_index_object,
