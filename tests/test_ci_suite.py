@@ -94,6 +94,7 @@ class CISelectionTests(unittest.TestCase):
             "    def test_skipped(self): self.skipTest('case skipped')\n"
         )
         module_skip = "import unittest\nraise unittest.SkipTest('module skipped')\n"
+        module_error = "raise RuntimeError('fixture setup failed')\n"
         healthy = (
             "import unittest\n"
             "class Fixture(unittest.TestCase):\n"
@@ -103,6 +104,10 @@ class CISelectionTests(unittest.TestCase):
             ({}, 2, 'CI runner error: no tests selected\n'),
             ({'test_ci_selection_case_skip': skipped_case}, 2,
              'CI runner error: no selected tests completed\n'),
+            ({'test_ci_selection_module_skip': module_skip}, 2,
+             'CI runner error: no selected tests completed\n'),
+            ({'test_ci_selection_module_error': module_error,
+              'test_ci_selection_peer': healthy}, 1, 'FAILED (errors=1)\n'),
             ({'test_ci_selection_module_skip': module_skip,
               'test_ci_selection_peer': healthy}, 0, 'OK (skipped=1)\n'),
         )
@@ -134,7 +139,10 @@ class CISelectionTests(unittest.TestCase):
                 self_check.assert_called_once()
                 self.assertIn('Selected %d tests;' % len(modules), stdout.getvalue())
                 self.assertEqual(stderr.getvalue().splitlines(keepends=True)[-1], diagnostic)
-                self.assertEqual('healthy fixture ran' in stdout.getvalue(), expected_exit == 0)
+                self.assertEqual('healthy fixture ran' in stdout.getvalue(),
+                                 'test_ci_selection_peer' in modules)
+                if 'test_ci_selection_module_error' in modules:
+                    self.assertEqual(stderr.getvalue().count('RuntimeError: fixture setup failed'), 1)
 
 
 class CIRuntimePreparationTests(unittest.TestCase):
