@@ -149,11 +149,15 @@ def _source(root, relative):
     """
     path, exists = _CORE._path(root, relative)
     _require(exists and path.stat().st_size <= _MAX_SOURCE, 'source missing or too large')
-    before = _CORE._read_hash(root, relative)
+    before = _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE)
+    _require(before is not None, 'source changed while reading')
     with path.open('rb') as stream:
         raw = stream.read(_MAX_SOURCE + 1)
-    _require(len(raw) <= _MAX_SOURCE and hashlib.sha256(raw).hexdigest() == before
-             and _CORE._read_hash(root, relative) == before, 'source changed while reading')
+    _require(
+        len(raw) <= _MAX_SOURCE and hashlib.sha256(raw).hexdigest() == before
+        and _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE) == before,
+        'source changed while reading',
+    )
     text = raw.decode('utf-8-sig').replace('\r\n', '\n')
     if path.suffix.lower() == '.md':
         _require(text.count(_BEGIN) == 1 and text.count(_END) == 1,
