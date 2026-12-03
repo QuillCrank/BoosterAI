@@ -9,6 +9,8 @@ import hashlib
 import io
 import importlib.util
 import json
+import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -490,6 +492,101 @@ class FlowBindSnapshotTests(unittest.TestCase):
         self.assertEqual(slices, updated_caller)
         self.assertEqual(cards, original_cards)
         self.assertTrue(flow._TASKS.validate_cards(original_source, cards)["valid"])
+
+
+class FlowCardsOutputTests(unittest.TestCase):
+    def test_standalone_closed_reader_reports_once(self):
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts/flow_cards_f930b1a6.py")]
+        for mode, raw in (("drafts", SYNTHETIC_DOCUMENT.encode("utf-8")),
+                          ("audit", b"{}"), ("--help", b"")):
+            with self.subTest(mode=mode):
+                read_fd, write_fd = os.pipe()
+                os.close(read_fd)
+                with (os.fdopen(write_fd, "wb", buffering=0) as pipe,
+                      subprocess.Popen([*command, mode], cwd=ROOT, stdin=subprocess.PIPE,
+                                       stdout=pipe, stderr=subprocess.PIPE) as process):
+                    try:
+                        _, errors = process.communicate(raw, timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                        raise
+                self.assertEqual(process.returncode, 1)
+                self.assertEqual(errors.splitlines(), [b"flow card output unavailable"])
+
+    def test_embedded_and_runpy_preserve_borrowed_streams(self):
+        raw = SYNTHETIC_DOCUMENT.encode("utf-8")
+        script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
+        for entry in ("imported", "runpy", "runpy_original_stdout"):
+            for outcome in ("complete", "short", "zero", "exception"):
+                with self.subTest(entry=entry, outcome=outcome):
+                    source = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+                    output, errors = io.StringIO(), io.StringIO()
+                    write = output.write
+
+                    def deliver(text):
+                        if outcome == "exception":
+                            raise OSError("borrowed writer failed")
+                        return write(text if outcome == "complete"
+                                     else text[:3] if outcome == "short" else "")
+
+                    with (patch.object(sys, "stdin", source),
+                          patch.object(sys, "stdout", output),
+                          patch.object(sys, "__stdout__",
+                                       output if entry == "runpy_original_stdout" else sys.__stdout__),
+                          patch.object(sys, "stderr", errors),
+                          patch.object(sys, "argv", [script, "drafts"]),
+                          patch.object(output, "write", side_effect=deliver) as written,
+                          patch.object(output, "flush") as flushed,
+                          patch.object(output, "close") as closed):
+                        def call():
+                            if entry == "imported":
+                                return flow.main(["drafts"])
+                            with self.assertRaises(SystemExit) as stop:
+                                runpy.run_path(script, run_name="__main__")
+                            return stop.exception.code
+
+                        if outcome == "exception":
+                            with self.assertRaisesRegex(OSError, "^borrowed writer failed$"):
+                                call()
+                        else:
+                            self.assertEqual(call(), 0 if outcome == "complete" else 1)
+                        written.assert_called_once()
+                        flushed.assert_not_called()
+                        closed.assert_not_called()
+                    self.assertFalse(source.closed or output.closed or errors.closed)
+                    if outcome == "complete":
+                        self.assertIn("cards", json.loads(output.getvalue()))
+                    expected_error = ("flow card output unavailable\n"
+                                      if outcome in ("short", "zero") else "")
+                    self.assertEqual(errors.getvalue(), expected_error)
+
+
+    def test_help_uses_stderr_when_stdout_is_none(self):
+        script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
+        for entry in ("imported", "runpy"):
+            with self.subTest(entry=entry):
+                output, errors = io.StringIO(), io.StringIO()
+
+                def invoke():
+                    with self.assertRaises(SystemExit) as stop:
+                        if entry == "imported":
+                            flow.main(["--help"])
+                        else:
+                            runpy.run_path(script, run_name="__main__")
+                    self.assertEqual(stop.exception.code, 0)
+
+                with (patch.object(sys, "argv", [script, "--help"]),
+                      patch.object(sys, "stderr", errors)):
+                    with patch.object(sys, "stdout", output):
+                        invoke()
+                    self.assertEqual(errors.getvalue(), "")
+                    with patch.object(sys, "stdout", None):
+                        invoke()
+                self.assertTrue(output.getvalue().startswith("usage:"))
+                self.assertEqual(errors.getvalue(), output.getvalue())
+                self.assertFalse(output.closed or errors.closed)
 
 
 if __name__ == "__main__":
