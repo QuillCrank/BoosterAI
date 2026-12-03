@@ -8,7 +8,7 @@ from pathlib import Path
 import runpy
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from repo_temp import ROOT, workspace
 
@@ -87,6 +87,24 @@ class VerifyRuntimeClosingManifestTests(unittest.TestCase):
             "error": "invalid manifest path",
         }))
         self.assertEqual(self.manifest_path.read_bytes(), raw)
+
+    def test_manifest_decoder_recursion_is_invalid_before_runtime_walk(self):
+        decoder = SimpleNamespace(
+            loads=Mock(side_effect=RecursionError("controlled decoder detail")),
+            dumps=json.dumps,
+        )
+        namespace = self.main.__globals__
+        with patch.dict(namespace, json=decoder), patch("os.walk") as walk:
+            result = self.run_cli(self.matching_checkout)
+        decoder.loads.assert_called_once_with(
+            self.manifest.decode("utf-8"), object_pairs_hook=namespace["_unique_object"],
+        )
+        walk.assert_not_called()
+        self.assertEqual(result, (1, {
+            "status": "INVALID",
+            "error": "invalid manifest",
+        }))
+        self.assertEqual(self.manifest_path.read_bytes(), self.manifest)
 
     def test_opening_manifest_size_must_match_read_bytes(self):
         real_lstat = Path.lstat

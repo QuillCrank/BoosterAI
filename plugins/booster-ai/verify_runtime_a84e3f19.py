@@ -122,7 +122,10 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
             raise ValueError("expected manifest hash is invalid")
         if manifest_sha256 != expected_manifest_sha256:
             raise ValueError("manifest hash does not match the reviewed source")
-    manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    try:
+        manifest = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_object)
+    except RecursionError:
+        raise ValueError("invalid manifest") from None
     if not isinstance(manifest, dict) or set(manifest) != {"format", "files", "source_commit"}:
         raise ValueError("invalid manifest")
     if manifest["format"] != _FORMAT or not isinstance(manifest["files"], dict):
