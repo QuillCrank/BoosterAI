@@ -313,7 +313,9 @@ def partials_init(root):
     else:
         legacy_root_location = '_partials'
     directory = checked(root, '_boosterAI/_partials')
-    legacy_location = '_boosterAI/_partials' if directory.exists() else None
+    directory_exists = directory.exists()
+    require(not directory_exists or directory.is_dir(), 'partials path is not a directory')
+    legacy_location = '_boosterAI/_partials' if directory_exists else None
     directory.mkdir(parents=True, exist_ok=True)
     index = checked(root, '_boosterAI/_partials/README.md')
     if index.exists():

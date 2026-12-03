@@ -1547,7 +1547,8 @@ class CollectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):b.partials_init(self.root/'absent')
         owned=self.root/'_boosterAI';owned.mkdir()
         collision=owned/'_partials';collision.write_text('do not overwrite')
-        with self.assertRaises(OSError):b.partials_init(self.root)
+        with self.assertRaisesRegex(ValueError, r'\Apartials path is not a directory\Z'):
+            b.partials_init(self.root)
         self.assertEqual(collision.read_text(),'do not overwrite')
     def test_workspace_real_cli_and_preservation(self):
         source=self.root/'existing-schema.md';source.write_text('# Existing schema\nunchanged source')
@@ -1644,6 +1645,34 @@ class CollectorTests(unittest.TestCase):
         p=self.root/'plan.json';p.write_text(json.dumps(plan()))
         result=subprocess.run([sys.executable,'-B',str(ROOT/'scripts/booster.py'),'validate',str(p)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout);self.assertTrue(json.loads(result.stdout)['valid'])
+
+
+class PartialsInitPathKindCliTests(unittest.TestCase):
+    def test_non_directory_partials_path_stops_before_writes(self):
+        root = Path('selected-project')
+        partials = root / '_boosterAI/_partials'
+        cases = (('partials-init', []), ('workspace-init', ['--create-records']))
+        for command, options in cases:
+            argv = ['booster.py', command, '--root', str(root), *options]
+            with (
+                self.subTest(command=command),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, 'checked_root', return_value=root),
+                patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+                patch.object(Path, 'lstat', side_effect=FileNotFoundError),
+                patch.object(Path, 'exists', autospec=True, side_effect=lambda path: path == partials),
+                patch.object(Path, 'is_dir', autospec=True, return_value=False) as is_dir,
+                patch.object(Path, 'mkdir') as mkdir,
+                patch.object(Path, 'open') as open_file,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+                is_dir.assert_called_once_with(partials)
+                mkdir.assert_not_called()
+                open_file.assert_not_called()
+                self.assertEqual(stdout.getvalue(), json.dumps({'error': 'partials path is not a directory'}) + '\n')
+                self.assertEqual(stderr.getvalue(), '')
 
 
 class InitializerWorkspaceDirectoryKindCliTests(unittest.TestCase):
