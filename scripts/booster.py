@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import stat
 import sys
+import unicodedata
 import uuid
 
 
@@ -457,6 +458,7 @@ def plain_link_targets(text, target_pattern):
     Recognize a single letter-leading Setext title at a known block start or
     directly after a supported completed top-level block.
     Leave possible list content and paragraph continuations visible.
+    Complete single-line top-level reference definitions are opaque.
     The source profile does not normalize Markdown container prefixes.
     """
     atx_start = r'\#{1,6}(?=[ \t]|\r?$)'
@@ -466,11 +468,23 @@ def plain_link_targets(text, target_pattern):
     separator_line = rf'(?:{thematic_line}|{setext_line})(?=\r?$)'
     fence_line = r'(?:`{3,}[^`\r\n]*|~{3,}[^\r\n]*)(?=\r?$)'
     uri_autolink = r'<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*>'
+    reference_label = r'\[(?P<reference_label>(?:\\[^\r\n]|[^\\\[\]\r\n]){1,999})\]:[ \t]*'
+    reference_destination = (
+        r'(?:<(?:\\[^\r\n]|[^<>\r\n\\])*>'
+        r'|(?P<bare_reference>[^<\x00-\x20\x7f][^\x00-\x20\x7f]*))'
+    )
+    reference_head = re.compile(rf'[ ]{{0,3}}{reference_label}{reference_destination}(?P<title_space>[ \t]*)')
+    reference_end = re.compile(r'[ \t]*(?:\r?\n|\Z)')
+    reference_delimiter = re.compile(r'\\[\\()]|[()]')
+    title_closers = {'"': '"', "'": "'", '(': ')'}
+    title_tokens = re.compile(r"""\\[\\'"()]|['"()]|\r?\n|\r""")
+
     def compile_markup(block_start):
         return re.compile(
             rf"""
         ^[ ]{{0,3}}{atx_start}(?P<heading_text>[^\r\n]*)
         | {block_start}{setext_heading}
+        | (?P<reference_start>{block_start}[ ]{{0,3}})(?=\[)
         | (?P<escape>\\[\\`<\[\]!])  # Escaped punctuation cannot open markup.
         | (?P<skip>
             (?P<uri_autolink>{uri_autolink})
@@ -516,6 +530,7 @@ def plain_link_targets(text, target_pattern):
     list_markup = compile_markup(r'(?!)')
     # A closing fence consumes its newline. Other blocks must end on their line.
     after_block = r'(?:(?<=\n)|[ \t]*\r?\n)'
+    adjacent_block_start = re.compile(after_block)
     adjacent_code = re.compile(after_block + indented_code)
     adjacent_setext = re.compile(after_block + setext_heading, re.MULTILINE)
 
@@ -529,6 +544,51 @@ def plain_link_targets(text, target_pattern):
     next_destination = next(bare_destinations, None)
     checked_span_count = 0
     destination_labels = []
+
+    def reference_definition_end(line_start):
+        """Recognize complete single-line link metadata at a top-level block start."""
+        fields = reference_head.match(text, line_start)
+        if fields is None:
+            return None
+        label = fields['reference_label']
+        if (len(label) > 999
+                or all(char in '\t\f' or unicodedata.category(char) == 'Zs' for char in label)):
+            return None
+        depth = 0
+        for token in reference_delimiter.finditer(fields['bare_reference'] or ''):
+            if token.group() == '(':
+                depth += 1
+            elif token.group() == ')':
+                depth -= 1
+                if depth < 0:
+                    return None
+        if depth:
+            return None
+        ending = reference_end.match(text, fields.end())
+        if ending is not None:
+            return ending.end()
+        closer = title_closers.get(text[fields.end():fields.end() + 1])
+        if not fields['title_space'] or closer is None:
+            return None
+        for token in title_tokens.finditer(text, fields.end() + 1):
+            value = token.group()
+            if value == closer:
+                ending = reference_end.match(text, token.end())
+                return ending.end() if ending is not None else None
+            if value in ('\r', '\n', '\r\n') or (value == '(' and closer == ')'):
+                return None
+        return None
+
+    def append_reference_definitions(line_start, boundary):
+        nonlocal start
+        end = reference_definition_end(line_start)
+        if end is None:
+            return None
+        while (next_end := reference_definition_end(end)) is not None:
+            end = next_end
+        spans.extend((text[start:boundary], block_break))
+        start = end
+        return end
 
     def scan_links(visible, labels):
         """Collect visible links and advance the shared label state."""
@@ -604,6 +664,14 @@ def plain_link_targets(text, target_pattern):
     position = 0
     while (token := markup.search(text, position)) is not None:
         position = token.end()
+        if token.group('reference_start') is not None:
+            end = append_reference_definitions(position, token.start())
+            # A malformed lookalike stays visible. Advance beyond its opening bracket.
+            if end is None:
+                position += 1
+            else:
+                position = end
+            continue
         if token.group('list_marker') is not None:
             # Keep possible list continuations visible until a definite dedent.
             markup = list_markup
@@ -635,6 +703,12 @@ def plain_link_targets(text, target_pattern):
             while (heading := adjacent_setext.match(text, position)) is not None:
                 append_heading(heading, *heading.span('setext_text'))
                 position = heading.end()
+            adjacent = adjacent_block_start.match(text, position)
+            if adjacent is not None:
+                end = append_reference_definitions(adjacent.end(), position)
+                if end is not None:
+                    position = end
+                    continue
             code = adjacent_code.match(text, position)
             if code is not None:
                 start = position = code.end()

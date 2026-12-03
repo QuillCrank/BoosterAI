@@ -420,6 +420,45 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
         self.assertEqual((status, report['references_checked']), (0, [target]))
 
 
+    def test_single_line_top_level_reference_titles_do_not_supply_or_duplicate_routes(self):
+        routes = (
+            (self._check_bundled_body, 'references/operating-algorithm.md',
+             'no bundled references', 'duplicate bundled resource: references/operating-algorithm.md'),
+            (self._check_registration_body, '../../../SKILL.md',
+             'Codex registration is missing its canonical skill link',
+             'Codex registration repeats its canonical skill link'),
+        )
+        for check, target, missing, duplicate in routes:
+            link = f'[Guide]({target})'
+            definition = f'[note]: inert.txt "{link}"'
+            valid = check(link)
+            self.assertEqual(valid[0], 0)
+            ignored = (1, {'error': missing})
+            repeated = (1, {'error': duplicate})
+            boundary_label = r'\!' * 499 + 'x'
+            excess_label = r'\!' * 500
+            cases = (
+                ('label at limit', f'[{boundary_label}]: inert.txt "{link}"', ignored),
+                ('label over limit', f'[{excess_label}]: inert.txt "{link}"', valid),
+                ('title only', definition, ignored),
+                ('visible plus title', f'{definition}\n\n{link}', valid),
+                ('consecutive definitions', f'[first]: inert.txt\n{definition}', ignored),
+                ('after heading', f'## Intro\n{definition}', ignored),
+                ('after blank', f'Intro.\n\n   {definition}', ignored),
+                ('balanced destination', f"[note]: dir(a) '{link}'", ignored),
+                ('escaped angle destination', rf'[note]: <dir\>name> "{link}"', ignored),
+                ('escaped title quote', rf'[note]: inert.txt "escaped \" {link}"', ignored),
+                ('malformed title', definition[:-1], valid),
+                ('malformed destination', f'[note]: dir(a "{link}"', valid),
+                ('blank label', f'[   ]: inert.txt "{link}"', valid),
+                ('paragraph continuation', f'Intro.\n{definition}', valid),
+                ('genuine duplicate', f'{link}\n\n{link}', repeated),
+            )
+            for case, body, expected in cases:
+                for newline in ('\n', '\r\n'):
+                    with self.subTest(target=target, case=case, newline=newline):
+                        self.assertEqual(check(body.replace('\n', newline)), expected)
+
     def test_malformed_destinations_do_not_hide_or_add_routes(self):
         routes = (
             (self._check_bundled_body, 'references/operating-algorithm.md'),
