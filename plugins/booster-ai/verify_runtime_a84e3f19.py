@@ -62,7 +62,7 @@ def _relative_name(value):
     path = PurePosixPath(value)
     if path.is_absolute() or any(part in (".", "..") for part in path.parts):
         raise ValueError("invalid manifest path")
-    if path.as_posix() != value or value == "manifest.json":
+    if not path.parts or path.as_posix() != value or value == "manifest.json":
         raise ValueError("invalid manifest path")
     return value
 

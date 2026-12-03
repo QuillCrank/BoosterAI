@@ -72,6 +72,22 @@ class VerifyRuntimeClosingManifestTests(unittest.TestCase):
             "checkout_comparison_complete": True,
         }))
 
+    def test_dot_manifest_path_is_rejected_before_runtime_walk(self):
+        manifest = json.loads(self.manifest)
+        manifest["files"]["."] = "0" * 64
+        raw = json.dumps(manifest).encode("utf-8")
+        self.manifest_path.write_bytes(raw)
+        self.pin = sha256(raw).hexdigest()
+
+        with patch("os.walk") as walk:
+            result = self.run_cli(self.matching_checkout)
+        walk.assert_not_called()
+        self.assertEqual(result, (1, {
+            "status": "INVALID",
+            "error": "invalid manifest path",
+        }))
+        self.assertEqual(self.manifest_path.read_bytes(), raw)
+
     def test_opening_manifest_size_must_match_read_bytes(self):
         real_lstat = Path.lstat
         for offset in (-1, 1):
