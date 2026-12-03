@@ -101,6 +101,14 @@ class MermaidFixtureTests(unittest.TestCase):
         self.assertEqual(schema.parse_mermaid(crlf)["source_sha256"], hashlib.sha256(crlf.encode()).hexdigest())
         self.assertNotEqual(schema.parse_mermaid(crlf)["diagram_sha256"], first["diagram_sha256"])
 
+    def test_isolated_surrogates_have_a_fixed_document_error(self):
+        """Reject invalid scalar values in both Mermaid and surrounding Markdown."""
+        source = document(["A[Read] --> B[Done]"])
+        for malformed in (source.replace("Read", "Read\ud800"), source + "\udfff"):
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(ValueError, "^invalid Unicode in Markdown document$"):
+                    schema.parse_mermaid(malformed)
+
     def test_undefined_or_redefined_nodes_are_rejected(self):
         """Every referenced ID has one explicit, noncontradictory definition."""
         examples = [
