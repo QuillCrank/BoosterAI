@@ -998,7 +998,9 @@ def project_index_path(value, kind):
     require(isinstance(value, str) and value and '\\' not in value and ':' not in value,
             'invalid project index path')
     parts=value.split('/')
-    require(all(part not in ('', '.', '..') and not any(ord(ch)<32 for ch in part) for part in parts),
+    require(all(part not in ('', '.', '..') and
+                not any(ord(ch) < 32 or '\ud800' <= ch <= '\udfff' for ch in part)
+                for part in parts),
             'invalid project index path')
     require(kind in PROJECT_INDEX_KINDS, 'invalid project index kind')
     normalized=[os.path.normcase(part) for part in parts]

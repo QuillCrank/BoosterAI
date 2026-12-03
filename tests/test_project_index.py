@@ -276,6 +276,20 @@ class ProjectIndexTests(unittest.TestCase):
 
 
 class ProjectIndexSearchRootTests(unittest.TestCase):
+    def test_stored_paths_require_unicode_scalar_values(self):
+        def parse_path(path):
+            entry = {'path': path, 'kind': 'partial', 'size': 0, 'sha256': '0' * 64}
+            data = {'format': p.PROJECT_INDEX_FORMAT, 'entries': [entry]}
+            return p.project_index_parse(json.dumps(data).encode('ascii'))['entries'][0]['path']
+
+        for surrogate in ('\ud800', '\udfff'):
+            with self.subTest(code_point=hex(ord(surrogate))):
+                with self.assertRaisesRegex(ValueError, '^invalid project index path$'):
+                    parse_path(f'_partials/unpaired{surrogate}.py')
+
+        scalar_path = '_partials/caf\u00e9-\U0001f680.py'
+        self.assertEqual(parse_path(scalar_path), scalar_path)
+
     def test_read_error_reports_fixed_json_before_opening_any_source(self):
         argv = ['project_tools.py', 'search-project-index', '--root', '.']
         project = Path('selected project')
