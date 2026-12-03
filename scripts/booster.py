@@ -394,6 +394,9 @@ def workspace_init(root, records_existing=None, create_records=False, schema=Non
         algorithm = checked(root, algorithm_path)
         if algorithm.exists():
             require(algorithm.is_file(), 'algorithm path is not a file')
+            provenance = checked(root, provenance_path)
+            require(not provenance.exists() or provenance.is_file(),
+                    'schema provenance path is not a file')
         else:
             require(not checked(root, provenance_path).exists(),
                     'schema working copy missing; reconcile before initializing')

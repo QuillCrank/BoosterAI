@@ -1770,6 +1770,36 @@ class WorkspaceInitOverviewKindCliTests(unittest.TestCase):
 class WorkspaceInitSchemaCliTests(unittest.TestCase):
     """Exercise optional schema selection without copying a schema."""
 
+    def test_existing_nonfile_provenance_stops_before_scaffold_writes(self):
+        root = Path('selected-project')
+        algorithm = root / '_boosterAI/algorithm.md'
+        provenance = root / '_boosterAI/algorithm.provenance.json'
+        argv = ['booster.py', 'workspace-init', '--root', str(root), '--create-records']
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(b, 'checked_root', return_value=root),
+            patch.object(b, 'checked', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'exists', autospec=True, side_effect={algorithm, provenance}.__contains__),
+            patch.object(Path, 'is_file', autospec=True, side_effect=lambda path: path == algorithm) as is_file,
+            patch.object(Path, 'read_text') as read_text,
+            patch.object(Path, 'read_bytes') as read_bytes,
+            patch.object(b, 'partials_init') as partials_init,
+            patch.object(Path, 'mkdir') as mkdir,
+            patch.object(Path, 'open') as open_file,
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(b.main(), 1)
+
+        self.assertEqual(is_file.call_args_list, [call(algorithm), call(provenance)])
+        read_text.assert_not_called()
+        read_bytes.assert_not_called()
+        partials_init.assert_not_called()
+        mkdir.assert_not_called()
+        open_file.assert_not_called()
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'schema provenance path is not a file'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
+
     def test_missing_working_copy_with_provenance_stops_before_scaffold_writes(self):
         root = Path('selected-project')
         provenance = root / '_boosterAI/algorithm.provenance.json'
