@@ -207,8 +207,12 @@ def main(argv=None):
     if len(args.recipe_sha256) != 1 or len(envelope_pins) > 1:
         parser.error("exactly one reviewed pin per selected input is required")
     try:
-        payload = build_payload(sys.stdin.buffer.read(INPUT_LIMIT + 1),
-                                args.recipe_sha256[0],
+        raw = sys.stdin.buffer.read(INPUT_LIMIT + 1)
+    except (OSError, ValueError, RecursionError):
+        sys.stderr.write(ERROR)
+        return 2
+    try:
+        payload = build_payload(raw, args.recipe_sha256[0],
                                 envelope_pins[0] if envelope_pins else None)
     except (ValueError, RecursionError):
         sys.stderr.write(ERROR)

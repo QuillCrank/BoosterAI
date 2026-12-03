@@ -144,6 +144,27 @@ raise SystemExit(code)
                 self.assertFalse(stdout.closed)
                 self.assertFalse(stdout.buffer.closed)
 
+    def test_rejects_standard_input_read_error_with_fixed_diagnostic(self):
+        """Report read failures without writing to or closing borrowed streams."""
+        entry = runpy.run_path(str(BUILDER))
+        for error in (OSError, ValueError, RecursionError):
+            with self.subTest(error=error.__name__):
+                source, stdout, stderr = BytesIO(), StringIO(), StringIO()
+                stdout.buffer = BytesIO()
+                with (patch.object(sys, 'stdin', SimpleNamespace(buffer=source)),
+                      patch.object(source, 'read', side_effect=error('unreadable fixture')) as read,
+                      redirect_stdout(stdout),
+                      redirect_stderr(stderr)):
+                    self.assertEqual(entry['main']((PIN_OPTION, self.pin)), 2)
+                read.assert_called_once_with(entry['INPUT_LIMIT'] + 1)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertEqual(stdout.buffer.getvalue(), b'')
+                self.assertEqual(stderr.getvalue(), 'invalid runtime build input\n')
+                self.assertFalse(source.closed)
+                self.assertFalse(stdout.closed)
+                self.assertFalse(stdout.buffer.closed)
+                self.assertFalse(stderr.closed)
+
     def test_builds_deterministic_stored_zip(self):
         first = self.run_builder(request_bytes(self.manifest, self.files), PIN_OPTION, self.pin)
         reordered_files = dict(reversed(list(self.files.items())))
