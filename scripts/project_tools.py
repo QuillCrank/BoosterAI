@@ -232,7 +232,7 @@ def log_identity(root, relative, cutoff):
     return {'path':relative,'sha256':hashlib.sha256(content).hexdigest(),'size':info.st_size,'mtime_ns':info.st_mtime_ns,'device':info.st_dev,'inode':info.st_ino}
 
 
-def deletion_plan(root, timestamp, *, redact_io_errors=False):
+def deletion_plan(root, timestamp, *, redact_io_errors=False, redact_decode_errors=False):
     cutoff=timestamp-dt.timedelta(days=7)
     files,skipped=[],[]
     logs=safe(root,'logs')
@@ -245,6 +245,13 @@ def deletion_plan(root, timestamp, *, redact_io_errors=False):
             except OSError as error:
                 reason = 'log record unreadable' if redact_io_errors else str(error)
                 skipped.append({'file':candidate.name,'reason':reason})
+            except json.JSONDecodeError as error:
+                reason = 'invalid log record JSON' if redact_decode_errors else str(error)
+                skipped.append({'file': candidate.name, 'reason': reason})
+            except RecursionError:
+                if not redact_decode_errors:
+                    raise
+                skipped.append({'file': candidate.name, 'reason': 'log record JSON nesting is too deep'})
             except (ValueError,TypeError) as error:skipped.append({'file':candidate.name,'reason':str(error)})
     plan={'action':'delete-owned-expired-logs','workspace':str(root),'created_at':timestamp.isoformat(),'cutoff_exclusive':cutoff.isoformat(),'files':files}
     return plan,skipped
@@ -254,7 +261,7 @@ def plan_fingerprint(plan):
     return hashlib.sha256(json.dumps(plan,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
-def plan_logs(project, now=None, *, redact_io_errors=False):
+def plan_logs(project, now=None, *, redact_io_errors=False, redact_decode_errors=False):
     try:
         root = workspace(project)
     except OSError:
@@ -264,7 +271,10 @@ def plan_logs(project, now=None, *, redact_io_errors=False):
     # Keep the lock's own refusal diagnostics outside the read-only scan boundary.
     with locked(root):
         try:
-            plan, skipped = deletion_plan(root, utc_now(now), redact_io_errors=redact_io_errors)
+            plan, skipped = deletion_plan(
+                root, utc_now(now), redact_io_errors=redact_io_errors,
+                redact_decode_errors=redact_decode_errors,
+            )
         except OSError:
             if not redact_io_errors:
                 raise
@@ -1265,7 +1275,8 @@ def main():
     purge=sub.add_parser('purge-logs');purge.add_argument('--root',required=True);purge.add_argument('--plan',required=True);purge.add_argument('--approval')
     args=parser.parse_args()
     try:
-        if args.command=='plan-log-deletion':result=plan_logs(args.root,redact_io_errors=True)
+        if args.command == 'plan-log-deletion':
+            result = plan_logs(args.root, redact_io_errors=True, redact_decode_errors=True)
         elif args.command=='purge-logs':
             root=workspace(args.root)
             plan=json.loads(safe(root,args.plan).read_text(encoding='utf-8'))

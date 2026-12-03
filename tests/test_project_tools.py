@@ -56,6 +56,55 @@ class ProjectIndexReadBudgetTests(unittest.TestCase):
 
 
 class DailyLogPreconditionTests(unittest.TestCase):
+    def test_retention_planner_masks_json_syntax_only_on_explicit_plan(self):
+        root = Path('selected-workspace')
+        log = root / 'logs/2000-01-01.jsonl'
+        fault = json.JSONDecodeError('fixture decoder diagnostic', '{"field":}', 9)
+        timestamp = dt.datetime(2026, 11, 27, tzinfo=dt.timezone.utc)
+
+        with (
+            patch.object(p, 'safe', side_effect=lambda parent, name: parent / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'iterdir', side_effect=lambda: iter((log,))),
+            patch.object(p, 'log_identity', side_effect=fault),
+        ):
+            for options, reason in (
+                ({'redact_decode_errors': True}, 'invalid log record JSON'),
+                ({}, str(fault)),
+                ({'redact_io_errors': True}, str(fault)),
+            ):
+                with self.subTest(options=options):
+                    plan, skipped = p.deletion_plan(root, timestamp, **options)
+                    self.assertEqual(plan['files'], [])
+                    self.assertEqual(skipped, [{'file': log.name, 'reason': reason}])
+
+    def test_retention_planner_reports_overdeep_json_and_keeps_other_records(self):
+        root = Path('selected-workspace')
+        malformed = root / 'logs/2000-01-01.jsonl'
+        valid = root / 'logs/2000-01-02.jsonl'
+        eligible = {'path': 'logs/' + valid.name}
+        timestamp = dt.datetime(2026, 11, 27, tzinfo=dt.timezone.utc)
+
+        def read_record(_root, relative, _cutoff):
+            if relative == 'logs/' + malformed.name:
+                raise RecursionError('fixture-private-decoder-detail')
+            return eligible
+
+        with (
+            patch.object(p, 'safe', side_effect=lambda parent, name: parent / name),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'iterdir', side_effect=lambda: iter((malformed, valid))),
+            patch.object(p, 'log_identity', side_effect=read_record),
+        ):
+            plan, skipped = p.deletion_plan(root, timestamp, redact_decode_errors=True)
+            self.assertEqual(plan['files'], [eligible])
+            self.assertEqual(skipped, [{
+                'file': malformed.name, 'reason': 'log record JSON nesting is too deep',
+            }])
+            for options in ({}, {'redact_io_errors': True}):
+                with self.subTest(options=options), self.assertRaises(RecursionError):
+                    p.deletion_plan(root, timestamp, **options)
+
     def test_retention_planner_masks_only_selected_io_diagnostics(self):
         project = Path('selected-project')
         root = project / '_boosterAI'
