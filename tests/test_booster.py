@@ -126,6 +126,25 @@ class PlanTests(unittest.TestCase):
         duplicate = r'{"value": 1, "v\u0061lue": 2}'
         self.assertEqual(validate_metadata(duplicate), (1, {'error': 'duplicate JSON object key'}))
 
+    def test_validate_cli_reports_unreadable_plan(self):
+        plan_path = ROOT / 'virtual-plan.json'
+        for read_error in (FileNotFoundError('private missing path'), PermissionError('private directory detail')):
+            with (self.subTest(error=type(read_error).__name__),
+                  patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
+                  patch.object(Path, 'read_text', autospec=True, side_effect=read_error) as read,
+                  patch.object(b.json, 'loads') as decode,
+                  patch.object(b, 'validate') as validate,
+                  redirect_stdout(io.StringIO()) as stdout,
+                  redirect_stderr(io.StringIO()) as stderr):
+                status = b.main()
+
+            read.assert_called_once_with(plan_path, encoding='utf-8-sig')
+            decode.assert_not_called()
+            validate.assert_not_called()
+            self.assertEqual(status, 1)
+            self.assertEqual(json.loads(stdout.getvalue()), {'error': 'plan file unreadable'})
+            self.assertEqual(stderr.getvalue(), '')
+
     def test_validate_cli_reports_json_nesting_error(self):
         plan_path = ROOT / 'virtual-plan.json'
         plan_json = json.dumps(plan())
