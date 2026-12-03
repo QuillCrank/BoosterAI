@@ -253,27 +253,24 @@ def _prepare(source):
     node_order, node_ancestors = _CORE.dependency_order({
         item: nodes[item]["depends_on"] for item in nodes
     })
-    expanded_edge_upper_bound = 0
-    for node_id in node_order:
-        inherited = sum(len(nodes[dependency]["slices"])
-                        for dependency in nodes[node_id]["depends_on"])
-        for item_id in nodes[node_id]["slices"]:
-            expanded_edge_upper_bound += inherited + len(slices[item_id]["depends_on"])
-            _require(expanded_edge_upper_bound <= _MAX_EXPANDED_EDGES,
-                     "expanded dependency edge limit exceeded")
     dependencies = {}
+    expanded_edge_count = 0
     for node_id in node_order:
+        inherited = {item_id for dependency in nodes[node_id]["depends_on"]
+                     for item_id in nodes[dependency]["slices"]}
         for item_id in nodes[node_id]["slices"]:
-            item = slices[item_id]
-            expanded = set(item["depends_on"])
-            for dependency in item["depends_on"]:
-                _require(dependency in slices, "unknown slice dependency")
-                dependency_node = slice_nodes[dependency]
-                _require(dependency_node == node_id or dependency_node in node_ancestors[node_id],
-                         "cross-node slice dependency missing from source graph")
-            for dependency_node in nodes[node_id]["depends_on"]:
-                expanded.update(nodes[dependency_node]["slices"])
+            expanded = inherited.union(slices[item_id]["depends_on"])
+            expanded_edge_count += len(expanded)
+            _require(expanded_edge_count <= _MAX_EXPANDED_EDGES,
+                     "expanded dependency edge limit exceeded")
             dependencies[item_id] = sorted(expanded)
+    for item_id in dependencies:
+        node_id = slice_nodes[item_id]
+        for dependency in slices[item_id]["depends_on"]:
+            _require(dependency in slices, "unknown slice dependency")
+            dependency_node = slice_nodes[dependency]
+            _require(dependency_node == node_id or dependency_node in node_ancestors[node_id],
+                     "cross-node slice dependency missing from source graph")
     order, ancestors = _CORE.dependency_order(dependencies)
     writes = {item: {_key(path) for path in slices[item]["file_owners"]} for item in order}
     reads = {item: {_key(path) for path in slices[item]["read_files"]} for item in order}

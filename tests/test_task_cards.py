@@ -413,6 +413,24 @@ class TaskCardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             cards.generate_cards(source)
 
+    def test_expanded_edge_budget_counts_repeated_inherited_dependency_once(self):
+        """Count each actual card dependency once at the expanded edge boundary."""
+        predecessors = [task_slice(f"prior-{index:03d}") for index in range(256)]
+        dependents = [task_slice(f"next-{index:03d}") for index in range(128)]
+        dependents[0]["depends_on"] = ["prior-000"]
+        source = {"revision": "r1", "nodes": [
+            {"id": "earlier", "depends_on": [], "slices": predecessors},
+            {"id": "later", "depends_on": ["earlier"], "slices": dependents},
+        ]}
+        bundle = cards.generate_cards(source)
+        self.assertEqual(sum(len(card["depends_on"]) for card in bundle["cards"]), 32768)
+        self.assertEqual(bundle["cards"][256]["depends_on"], [row["id"] for row in predecessors])
+        self.assertTrue(cards.validate_cards(source, bundle)["valid"])
+
+        dependents[0]["depends_on"].append("next-001")
+        with self.assertRaisesRegex(ValueError, "^expanded dependency edge limit exceeded$"):
+            cards.generate_cards(source)
+
     def test_expanded_dependency_edge_budget_rejects_before_returning_cards(self):
         """A node dependency expanding beyond the supported edge cap is invalid.
 
