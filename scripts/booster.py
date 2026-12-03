@@ -438,7 +438,8 @@ def schema_status(root):
 def plain_link_targets(text, target_pattern):
     """Collect complete plain inline links with visible, balanced label brackets.
 
-    Treat inline markup as opaque label content and keep it out of destinations.
+    Treat URI autolinks and inline markup as opaque label content.
+    Preserve URI autolink-like text inside a bare destination.
     Blank lines, ATX headings, thematic breaks, Setext underlines, fences and
     block comments bound supported link labels.
     Apply the caller-specific path pattern after recognizing a supported link.
@@ -456,6 +457,7 @@ def plain_link_targets(text, target_pattern):
     setext_heading = rf'[ ]{{0,3}}(?P<setext_text>[^\W\d_][^\r\n]*)\r?\n[ ]{{0,3}}{setext_line}(?=\r?$)'
     separator_line = rf'(?:{thematic_line}|{setext_line})(?=\r?$)'
     fence_line = r'(?:`{3,}[^`\r\n]*|~{3,}[^\r\n]*)(?=\r?$)'
+    uri_autolink = r'<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\x00-\x20\x7f<>]*>'
     def compile_markup(block_start):
         return re.compile(
             rf"""
@@ -463,7 +465,8 @@ def plain_link_targets(text, target_pattern):
         | {block_start}{setext_heading}
         | (?P<escape>\\[\\`<\[\]!])  # Escaped punctuation cannot open markup.
         | (?P<skip>
-            (?P<indented_code>{block_start}{indented_code})
+            (?P<uri_autolink>{uri_autolink})
+            | (?P<indented_code>{block_start}{indented_code})
             | (?P<separator>^[ ]{{0,3}}{separator_line})
             | ^[ ]{{0,3}}  # A fence must start on its own source line.
             (?P<fence>(?P<backtick_fence>`{{3,}})|~{{3,}})
@@ -513,11 +516,59 @@ def plain_link_targets(text, target_pattern):
     paragraph_break = r'\r?\n[ \t]*\r?\n'
     block_break = '\0\n\n\0'
 
+    destination = re.compile(r'\]\(([^()\s\0]*)\)')
+    bare_destinations = destination.finditer(text)
+    next_destination = next(bare_destinations, None)
+    checked_span_count = 0
+    destination_labels = []
+
+    def scan_links(visible, labels):
+        """Collect visible links and advance the shared label state."""
+        targets = []
+        destination_end = 0
+        for marker in re.finditer(r'!?\[|\]|' + paragraph_break, visible):
+            if marker.start() < destination_end:
+                continue
+            value = marker.group()
+            if value.endswith('['):
+                labels.append(value == '[')
+            elif value != ']':
+                labels.clear()
+            elif labels:
+                is_link = labels.pop()
+                match = destination.match(visible, marker.start())
+                if match is None:
+                    continue
+                route = re.fullmatch(target_pattern, match.group())
+                destination_end = match.end()
+                if is_link:
+                    # A link inside a label prevents that outer label from linking.
+                    labels.clear()
+                    if route is not None:
+                        targets.append(route[1])
+        return targets
+
     def append_opaque(token):
-        nonlocal start
+        nonlocal start, next_destination, checked_span_count
         escape = token.group('escape')
         if token.group('skip') is None and (escape is None or escape[-1] not in '[]!'):
-            return
+            return token.end()
+        if token.group('uri_autolink') is not None:
+            # A bare destination can contain autolink-like path characters.
+            while next_destination is not None and next_destination.end(1) <= token.start():
+                next_destination = next(bare_destinations, None)
+            if (next_destination is not None
+                    and start <= next_destination.start()
+                    and next_destination.start(1) <= token.start()):
+                # Advance label state only through spans added since the last
+                # possible destination. This point is immediately before its ].
+                spans.append(text[start:next_destination.start()])
+                start = next_destination.start()
+                scan_links(''.join(spans[checked_span_count:]), destination_labels)
+                checked_span_count = len(spans)
+                if destination_labels:
+                    # A URI-like opener in a bare destination cannot mask its inline markup.
+                    return token.start() + 1
         spans.append(text[start:token.start()])
         if (token.group('indented_code') is not None or token.group('separator') is not None
                 or token.group('fence') is not None
@@ -528,14 +579,16 @@ def plain_link_targets(text, target_pattern):
             # Opaque content keeps label brackets apart from any destination.
             spans.append('\0')
         start = token.end()
+        return start
 
     def append_heading(token, heading_start, heading_end):
         """Scan a heading's inline content with label boundaries on both sides."""
         nonlocal start
         spans.extend((text[start:token.start()], block_break))
         start = heading_start
-        for inline in markup.finditer(text, start, heading_end):
-            append_opaque(inline)
+        inline_position = start
+        while (inline := markup.search(text, inline_position, heading_end)) is not None:
+            inline_position = append_opaque(inline)
         spans.extend((text[start:heading_end], block_break))
         start = token.end()
 
@@ -567,7 +620,7 @@ def plain_link_targets(text, target_pattern):
             # Only a definite column-zero block ends a possible list continuation.
             markup = top_level_markup
         if heading_start < 0:
-            append_opaque(token)
+            position = append_opaque(token)
         else:
             append_heading(token, heading_start, heading_end)
         if completed_block and markup is top_level_markup:
@@ -578,33 +631,7 @@ def plain_link_targets(text, target_pattern):
             if code is not None:
                 start = position = code.end()
     spans.append(text[start:])
-    visible = ''.join(spans)
-
-    destination = re.compile(r'\]\(([^()\s\0]*)\)')
-    targets = []
-    labels = []
-    destination_end = 0
-    for marker in re.finditer(r'!?\[|\]|' + paragraph_break, visible):
-        if marker.start() < destination_end:
-            continue
-        value = marker.group()
-        if value.endswith('['):
-            labels.append(value == '[')
-        elif value != ']':
-            labels.clear()
-        elif labels:
-            is_link = labels.pop()
-            match = destination.match(visible, marker.start())
-            if match is None:
-                continue
-            route = re.fullmatch(target_pattern, match.group())
-            destination_end = match.end()
-            if is_link:
-                # A link inside a label prevents that outer label from linking.
-                labels.clear()
-                if route is not None:
-                    targets.append(route[1])
-    return targets
+    return scan_links(''.join(spans), [])
 
 
 def check_codex_entry(text, expected_fields):

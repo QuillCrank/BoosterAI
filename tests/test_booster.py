@@ -330,6 +330,66 @@ class SelfCheckDuplicateRoutingTests(unittest.TestCase):
                 with self.subTest(target=target, label=label):
                     self.assertEqual(check(f'[{label}]({target})'), expected)
 
+    def test_uri_autolinks_do_not_supply_or_duplicate_routes(self):
+        target = 'references/operating-algorithm.md'
+        visible = f'[Workflow]({target})'
+        hidden = f'<https://example.test/[Workflow]({target})>'
+        self.assertEqual(self._check_bundled_body(hidden), (1, {'error': 'no bundled references'}))
+        status, report = self._check_bundled_body(f'{hidden} {visible}')
+        self.assertEqual((status, report['references_checked']), (0, [target]))
+
+        canonical = '[Canonical](../../../SKILL.md)'
+        hidden_canonical = f'<custom+scheme:example/{canonical}>'
+        self.assertEqual(self._check_registration_body(hidden_canonical),
+                         (1, {'error': 'Codex registration is missing its canonical skill link'}))
+        status, report = self._check_registration_body(f'{hidden_canonical} {canonical}')
+        self.assertEqual((status, report['codex_repo_registration']), (0, 'present_valid'))
+
+        path = 'references/example<xx:marker>.md'
+        self.assertEqual(b.plain_link_targets(f'[Workflow]({path})', r'\]\((references/[^)]+)\)'),
+                         [path])
+
+    def test_uri_autolink_boundaries_leave_non_uri_text_visible(self):
+        path = 'references/operating-algorithm.md'
+        link = f'[Workflow]({path})'
+        target = r'\]\((references/[^)]+)\)'
+        for body in (f'<https://example.test/{link}', f'<https://example.test/ {link}>',
+                     f'<x:example/{link}>', f'<{"x" * 33}:example/{link}>',
+                     rf'\<https://example.test/{link}>'):
+            with self.subTest(body=body):
+                self.assertEqual(b.plain_link_targets(body, target), [path])
+        code_span = chr(96) + 'literal' + chr(96)
+        for body in (f'<{"x" * 32}:example/{link}>',
+                     f'<https://example.test/{code_span}/{link}>',
+                     rf'\\<https://example.test/{link}>'):
+            with self.subTest(body=body):
+                self.assertEqual(b.plain_link_targets(body, target), [])
+        self.assertEqual(b.plain_link_targets(f'[Outer <xx:example/[marker]>]({path})', target),
+                         [path])
+
+    def test_uri_like_bare_destination_resumes_at_its_actual_end(self):
+        prefix = '[Extra](other<xx:marker.md)'
+        canonical = '[Canonical](../../../SKILL.md)'
+        self.assertEqual(self._check_registration_body(prefix + canonical + '>')[0], 0)
+        code_span = chr(96) + canonical + chr(96)
+        self.assertEqual(self._check_registration_body(prefix + code_span + '> ' + canonical)[0], 0)
+        backtick = chr(96)
+        for prefix in ('[Extra](other<xx:marker>' + backtick + 'z)',
+                       '[Extra](other<xx:marker' + backtick + 'z)'):
+            with self.subTest(prefix=prefix):
+                body = prefix + canonical + backtick + ('>' if 'marker>' not in prefix else '') + ' ' + canonical
+                self.assertEqual(self._check_registration_body(body)[0], 0)
+
+
+    def test_uri_like_destination_does_not_override_inline_code(self):
+        target = 'references/operating-algorithm.md'
+        code = chr(96) * 2 + 'literal' + chr(96) * 2
+        visible = f'[Workflow]({target})'
+        ignored = f'[Ignored](references/example<xx:{code}>.md)'
+        status, report = self._check_bundled_body(f'{visible} {ignored}')
+        self.assertEqual((status, report['references_checked']), (0, [target]))
+
+
     def test_malformed_destinations_do_not_hide_or_add_routes(self):
         routes = (
             (self._check_bundled_body, 'references/operating-algorithm.md'),
