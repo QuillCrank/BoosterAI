@@ -318,7 +318,10 @@ def log_event(project, summary, status='work', evidence=None, now=None):
         today=safe(root,'logs/'+timestamp.date().isoformat()+'.jsonl')
         separator=b''
         if today.exists():
-            previous=today.read_bytes()
+            try:
+                previous=today.read_bytes()
+            except OSError:
+                raise ValueError('existing daily log unreadable') from None
             try:
                 rows = _read_log_rows(previous)
             except _StrictLogJSONError:

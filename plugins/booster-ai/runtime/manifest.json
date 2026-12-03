@@ -40,7 +40,7 @@
     "scripts/harness_state_2fc47a91.py": "44498f50616fb29bcee3cf41be8f720d9c8327a8d6cbf9c147884deec923cd78",
     "scripts/harness_unittest_b913ed42.py": "7e77fb1bbb149d86e74b39ab10d18f79e13d2c84eed623214fece13ecf252403",
     "scripts/project_index_freshness_a62e9d47.py": "85d455c419be34dff9820997395943a3930c959c79dc9ba676a406b09adbac20",
-    "scripts/project_tools.py": "2cecc1ab69fb2f2adb7a96e431e22e052c4533b1c8dc88c6fa1d8b579d4545c2",
+    "scripts/project_tools.py": "99128cc5f74cea4dfd32f5814694ebf6e825ba41ab1228f17946b33ee4bfeebb",
     "scripts/publication_scan_91c4e6b2.py": "babadcf2acedf5bbb8b53012515106814ff1befc08d15c5d396380f7b80b9843",
     "scripts/records_preview_86e2b407.py": "5db971e191a9a9c0b17d56a3d8469e44e6f9aed2953aaa76e35e368b5488f8fd",
     "scripts/review_delivery_74b6a203.py": "fc05b79b91490a1f01b19f8df69ad735aeb4c97307b6d352c1b2957895ec98fa",
@@ -82,12 +82,12 @@
     "tests/test_harness_recovery_acceptance.py": "66c35394edf4a1716064a84df0ad89ba40fdf66b5c5b6a035b4d3fb23f171f7d",
     "tests/test_harness_state.py": "165dc8adf18aef0f066b5d4ab9ec6d3133403fb854d5e62edc3536ae9085bb99",
     "tests/test_harness_unittest.py": "c3b365ad347fe87d9790719557c190db3054d36238081de10af9aec21960fd4b",
-    "tests/test_project_tools.py": "d6000abc357b56b10bc92493c9061838e6c33c35008f12e0abf36f220f778546",
+    "tests/test_project_tools.py": "3cce27e00c7af24479790cce6e9cfdd2d625e041378fe0b712f020be9f96a7d4",
     "tests/test_publication_scan.py": "c0a6dc46c61b65efa73ea662d78172bc5e006ad42419c4e0c077d16569bd330c",
     "tests/test_records_preview_86e2b407.py": "c64e6dcf97518dd1fed105e71ced5cb917fe01b0b75ef00897c55113158bbe37",
     "tests/test_repo_temp.py": "e96ba6a86e88c32339383d1fcc6081f7fbdd7ad8878f5930beb57fbd68fca03a",
     "tests/test_task_cards.py": "7fac1605440ca98b16a41193aec195440a4586f66306a0ab183283a30e02ef1b"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "d184b1db38633a1ad0c73a446fd0c063b3660ca2"
+  "source_commit": "545188287b9cd29de3278e9965f4fe2fe1572858"
 }
