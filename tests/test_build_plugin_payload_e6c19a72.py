@@ -115,34 +115,64 @@ raise SystemExit(code)
                         b'unable to write runtime build output', b'caller_closed=0 buffer_closed=0',
                     ])
 
-    def test_embedded_explicit_short_write_reports_output_failure(self):
-        """Report an accepted output prefix without closing caller streams."""
+    def test_embedded_output_requires_complete_write_and_flush(self):
+        """Require a full write and flush without closing the caller's streams."""
+        class AcceptedCount(int):
+            pass
+
         main = runpy.run_path(str(BUILDER))['main']
         outputs = (
             (('--help',), b'', False),
             ((PIN_OPTION, self.pin), request_bytes(self.manifest, self.files), True),
         )
         for arguments, request, binary in outputs:
-            with self.subTest(binary=binary):
-                stdout, stderr = StringIO(), StringIO()
-                stdout.buffer = BytesIO()
-                target = stdout.buffer if binary else stdout
-                write = target.write
-                with (redirect_stdout(stdout), redirect_stderr(stderr),
-                      patch.object(sys, 'stdin', SimpleNamespace(buffer=BytesIO(request))),
-                      patch.object(target, 'write', side_effect=lambda data: write(data[:3])) as short_write):
-                    try:
-                        code = main(arguments)
-                    except SystemExit as error:
-                        code = error.code
-                short_write.assert_called_once()
-                payload, = short_write.call_args.args
-                self.assertGreater(len(payload), 3)
-                self.assertEqual(target.getvalue(), payload[:3])
-                self.assertEqual(code, 2)
-                self.assertEqual(stderr.getvalue(), 'unable to write runtime build output\n')
-                self.assertFalse(stdout.closed)
-                self.assertFalse(stdout.buffer.closed)
+            for outcome in ('zero', 'short', 'none', 'write-error', 'flush-error',
+                            'complete', 'complete-int-subclass'):
+                with self.subTest(binary=binary, outcome=outcome):
+                    complete = outcome in ('complete', 'complete-int-subclass')
+                    stdout, stderr = StringIO(), StringIO()
+                    stdout.buffer = BytesIO()
+                    source = BytesIO(request)
+                    target = stdout.buffer if binary else stdout
+                    write = target.write
+
+                    def deliver(payload):
+                        if outcome == 'write-error':
+                            raise OSError('fixture write error')
+                        if outcome == 'none':
+                            return None
+                        if outcome == 'short':
+                            return write(payload[:3])
+                        if outcome == 'zero':
+                            return write(payload[:0])
+                        written = write(payload)
+                        return AcceptedCount(written) if outcome == 'complete-int-subclass' else written
+
+                    flush_error = OSError('fixture flush error') if outcome == 'flush-error' else None
+                    with (redirect_stdout(stdout), redirect_stderr(stderr),
+                          patch.object(sys, 'stdin', SimpleNamespace(buffer=source)),
+                          patch.object(target, 'write', side_effect=deliver) as output_write,
+                          patch.object(target, 'flush', wraps=target.flush,
+                                       side_effect=flush_error) as output_flush):
+                        try:
+                            code = main(arguments)
+                        except SystemExit as error:
+                            code = error.code
+
+                    output_write.assert_called_once()
+                    payload, = output_write.call_args.args
+                    self.assertGreater(len(payload), 3)
+                    if complete or outcome == 'flush-error':
+                        output_flush.assert_called_once_with()
+                        self.assertEqual(target.getvalue(), payload)
+                    else:
+                        output_flush.assert_not_called()
+                        self.assertEqual(target.getvalue(), payload[:3 if outcome == 'short' else 0])
+                    self.assertEqual(code, 0 if complete else 2)
+                    self.assertEqual(stderr.getvalue(), '' if complete else
+                                     'unable to write runtime build output\n')
+                    for stream in (source, stdout, stdout.buffer, stderr):
+                        self.assertFalse(stream.closed)
 
     def test_rejects_standard_input_read_error_with_fixed_diagnostic(self):
         """Report read failures without writing to or closing borrowed streams."""
