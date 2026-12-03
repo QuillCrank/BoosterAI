@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import re
 import sys
 import zipfile
@@ -88,6 +89,14 @@ def reject_constant(value):
     raise ValueError("invalid JSON constant")
 
 
+def parse_finite_float(value):
+    """Decode a descriptor decimal and reject a non-finite result."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("non-finite plugin metadata number")
+    return number
+
+
 def canonical_json(value):
     """Serialize a recipe or envelope in the format used for reviewed pins."""
     return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -100,7 +109,7 @@ def package_envelope(envelope, envelope_hash, recipe_hash):
             or hashlib.sha256(canonical_json(envelope)).hexdigest() != envelope_hash):
         raise ValueError("envelope input differs")
     plugin = json.loads(envelope[PLUGIN_MANIFEST], object_pairs_hook=unique_object,
-                        parse_constant=reject_constant)
+                        parse_float=parse_finite_float, parse_constant=reject_constant)
     identity = {
         "name": "booster-ai",
         "license": "MIT",

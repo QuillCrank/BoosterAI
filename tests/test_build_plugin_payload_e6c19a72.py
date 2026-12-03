@@ -360,6 +360,16 @@ raise SystemExit(code)
         malformed = json.dumps({**metadata, 'description': float('nan')})
         self.assert_draft_rejected({**envelope, PLUGIN_METADATA_PATH: malformed})
 
+    def test_rejects_draft_metadata_decimal_overflow_with_matching_pin(self):
+        envelope = self.draft_envelope()
+        metadata = json.loads(envelope[PLUGIN_METADATA_PATH])
+        metadata['fixture'] = {'number': 'FIXTURE_NUMBER'}
+        descriptor = json.dumps(metadata, indent=2) + '\n'
+        for number in ('1e309', '-1e309'):
+            with self.subTest(number=number):
+                changed = descriptor.replace('"FIXTURE_NUMBER"', number, 1)
+                self.assert_draft_rejected({**envelope, PLUGIN_METADATA_PATH: changed})
+
     def test_requires_one_correct_wrapper_pin_at_end_of_line(self):
         envelope = self.draft_envelope()
         wrapper = envelope[WRAPPER_PATH]
