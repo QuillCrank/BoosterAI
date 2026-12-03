@@ -46,6 +46,9 @@ class MemoryWorkspace:
     def is_file(self, path):
         return self.name(path) in self.files
 
+    def is_dir(self, path):
+        return self.name(path) in self.directories
+
     def lstat(self, path):
         if not self.exists(path):
             raise FileNotFoundError(self.name(path))
@@ -97,7 +100,7 @@ class MemoryWorkspace:
         with ExitStack() as stack:
             stack.enter_context(patch.object(BOOSTER, 'checked_root', return_value=ROOT))
             stack.enter_context(patch.object(Path, 'resolve', lambda path: path))
-            for name in ('exists', 'is_file', 'lstat', 'stat', 'read_bytes', 'mkdir', 'open'):
+            for name in ('exists', 'is_file', 'is_dir', 'lstat', 'stat', 'read_bytes', 'mkdir', 'open'):
                 handler = getattr(self, name)
                 stack.enter_context(patch.object(
                     Path, name, lambda path, *args, call=handler, **kwargs: call(path, *args, **kwargs),
