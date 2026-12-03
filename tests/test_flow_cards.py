@@ -431,6 +431,16 @@ class FlowAuditBudgetTests(unittest.TestCase):
                 code = flow.main([mode])
         return code, json.loads(output.getvalue())
 
+    def test_audit_rejects_first_excess_before_inspecting_draft_cards(self):
+        """Excess cardinality takes precedence over malformed card contents."""
+        bundle = flow.generate_drafts(SYNTHETIC_DOCUMENT)
+        bundle["cards"] = [None] * (flow._SCHEMA._MAX_NODES + 1)
+        request = {"document": SYNTHETIC_DOCUMENT, "bundle": bundle}
+        payload = json.dumps(request).encode("utf-8")
+
+        self.assertEqual(self.call("audit", payload, len(payload)),
+                         (2, {"valid": False, "error": "draft card limit exceeded"}))
+
     def test_cli_rejects_bare_nonfinite_json_before_dispatch(self):
         """Use the same strict number decoding in each JSON input mode."""
         inputs = (

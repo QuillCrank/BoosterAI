@@ -111,9 +111,11 @@ def audit_drafts(document, bundle):
              "invalid draft bundle fields")
     for key in ("format", "source_sha256", "diagram_sha256"):
         _require(bundle[key] == expected[key], "source or draft format differs")
-    _require(isinstance(bundle["cards"], list), "draft cards must be a list")
+    submitted_cards = bundle["cards"]
+    _require(isinstance(submitted_cards, list), "draft cards must be a list")
+    _require(len(submitted_cards) <= _SCHEMA._MAX_NODES, "draft card limit exceeded")
     proposed = {}
-    for card in bundle["cards"]:
+    for card in submitted_cards:
         _require(isinstance(card, dict) and isinstance(card.get("id"), str),
                  "invalid draft card")
         _require(card["id"] not in proposed, "duplicate draft card")
