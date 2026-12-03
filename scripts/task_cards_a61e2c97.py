@@ -451,7 +451,8 @@ def main(argv=None, *, _owned_stdout=None):
         _require(remaining > 0, "input too large")
         raw = "".join(chunks)
         request = json.loads(raw, object_pairs_hook=_unique_object,
-                             parse_float=_parse_json_float, parse_constant=_reject_json_constant)
+                             parse_int=_parse_json_integer, parse_float=_parse_json_float,
+                             parse_constant=_reject_json_constant)
         if args.mode == "generate":
             result = generate_cards(request)
             _require(_validation_request_fits(request, result),

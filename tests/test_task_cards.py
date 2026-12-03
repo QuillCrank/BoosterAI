@@ -627,6 +627,28 @@ class TaskCardStdinTests(unittest.TestCase):
                     self.assertEqual(self._call_with_character_limit(mode, invalid, len(invalid)),
                                      (2, {"valid": False, "error": error}))
 
+    def test_json_integer_digit_limit_has_a_fixed_error(self):
+        """Use the active digit limit for both signs without exposing its diagnostic."""
+        source = source_graph()
+        bundle = cards.generate_cards(source)
+        limit = sys.int_info.str_digits_check_threshold
+        command = [sys.executable, "-I", "-S", "-B", "-X", f"int_max_str_digits={limit}",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for mode, request in (("generate", source), ("validate", {"source": source, "bundle": bundle})):
+            data = json.dumps(request).encode("utf-8")
+            for sign in (b"", b"-"):
+                for digits, error in (
+                    (limit, "source revision must be nonempty text"),
+                    (limit + 1, "JSON integer exceeds the supported digit limit"),
+                ):
+                    with self.subTest(mode=mode, sign=sign, digits=digits):
+                        invalid = data.replace(b'"r1"', sign + b"9" * digits, 1)
+                        actual = subprocess.run([*command, mode], input=invalid, cwd=ROOT,
+                                                capture_output=True, timeout=15)
+                        self.assertEqual(actual.returncode, 2, actual.stdout + actual.stderr)
+                        self.assertEqual(actual.stderr, b"")
+                        self.assertEqual(json.loads(actual.stdout), {"valid": False, "error": error})
+
     def test_input_limit_still_counts_decoded_characters(self):
         source = source_graph()
         source["revision"] = "caf\u00e9"
