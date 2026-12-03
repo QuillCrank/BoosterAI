@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from repo_temp import workspace
@@ -95,25 +97,14 @@ class PlanTests(unittest.TestCase):
 
     def test_validate_cli_rejects_nonstandard_json_number_literals(self):
         plan_path = ROOT / 'virtual-plan.json'
-        original_read_text = Path.read_text
         plan_prefix = json.dumps(plan())[:-1] + ', "metadata": '
 
         def validate_metadata(metadata):
-            reads = []
-
-            def read_text(path, encoding=None, errors=None):
-                if path != plan_path:
-                    return original_read_text(path, encoding=encoding, errors=errors)
-                reads.append(path)
-                self.assertEqual(encoding, 'utf-8-sig')
-                self.assertIn(errors, (None, 'strict'))
-                return plan_prefix + metadata + '}'
-
             with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-                  patch.object(Path, 'read_text', read_text),
+                  patch.object(b, '_read_plan_text', return_value=plan_prefix + metadata + '}') as read,
                   redirect_stdout(io.StringIO()) as stdout):
                 status = b.main()
-            self.assertEqual(reads, [plan_path])
+            read.assert_called_once_with(plan_path)
             return status, json.loads(stdout.getvalue())
 
         for literal in ('NaN', 'Infinity', '-Infinity'):
@@ -131,14 +122,14 @@ class PlanTests(unittest.TestCase):
         for read_error in (FileNotFoundError('private missing path'), PermissionError('private directory detail')):
             with (self.subTest(error=type(read_error).__name__),
                   patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-                  patch.object(Path, 'read_text', autospec=True, side_effect=read_error) as read,
+                  patch.object(Path, 'open', autospec=True, side_effect=read_error) as open_plan,
                   patch.object(b.json, 'loads') as decode,
                   patch.object(b, 'validate') as validate,
                   redirect_stdout(io.StringIO()) as stdout,
                   redirect_stderr(io.StringIO()) as stderr):
                 status = b.main()
 
-            read.assert_called_once_with(plan_path, encoding='utf-8-sig')
+            open_plan.assert_called_once_with(plan_path, 'rb')
             decode.assert_not_called()
             validate.assert_not_called()
             self.assertEqual(status, 1)
@@ -149,18 +140,72 @@ class PlanTests(unittest.TestCase):
         plan_path = ROOT / 'virtual-plan.json'
         plan_json = json.dumps(plan())
         with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
-              patch.object(b, 'Path') as path,
+              patch.object(b, '_read_plan_text', return_value=plan_json) as read,
               patch.object(b.json, 'loads', side_effect=RecursionError('decoder detail')) as decode,
               redirect_stdout(io.StringIO()) as stdout,
               redirect_stderr(io.StringIO()) as stderr):
-            path.return_value.read_text.return_value = plan_json
             status = b.main()
 
+        read.assert_called_once_with(plan_path)
         decode.assert_called_once()
         self.assertEqual(decode.call_args.args[0], plan_json)
         self.assertEqual(status, 1)
         self.assertEqual(json.loads(stdout.getvalue()), {'error': 'plan JSON nesting is too deep'})
         self.assertEqual(stderr.getvalue(), '')
+
+    def test_incomplete_plan_read_stops_before_json_parsing(self):
+        """Reject an early EOF even when descriptor metadata stays the same."""
+        plan_path = ROOT / 'virtual-plan.json'
+        document = json.dumps(plan()).encode('utf-8')
+        metadata = SimpleNamespace(st_mode=stat.S_IFREG, st_size=len(document) + 1, st_mtime_ns=1)
+
+        class PlanStream(io.BytesIO):
+            @property
+            def raw(self):
+                return self
+
+            def fileno(self):
+                return 17
+
+        stream = PlanStream(document)
+        with (patch.object(sys, 'argv', ['booster.py', 'validate', str(plan_path)]),
+              patch.object(Path, 'open', autospec=True, return_value=stream) as open_plan,
+              patch.object(stream, 'read', wraps=stream.read) as read,
+              patch.object(b.os, 'fstat', return_value=metadata),
+              patch.object(b.json, 'loads') as decode,
+              redirect_stdout(io.StringIO()) as stdout,
+              redirect_stderr(io.StringIO()) as stderr):
+            status = b.main()
+        open_plan.assert_called_once_with(plan_path, 'rb')
+        self.assertEqual([c.args for c in read.call_args_list], [(len(document) + 2,), (2,)])
+        decode.assert_not_called()
+        self.assertEqual((status, json.loads(stdout.getvalue()), stderr.getvalue()),
+                         (1, {'error': 'plan file changed while reading'}, ''))
+
+
+    def test_growing_plan_does_not_read_past_opening_size_plus_one(self):
+        """The actual file descriptor never advances past the single growth byte."""
+        path = workspace(self) / 'growing-plan.json'
+        document = json.dumps(plan()).encode('utf-8')
+        addition = b' ' * (512 * 1024)
+        path.write_bytes(document)
+        fstat = os.fstat
+        offsets = []
+
+        def observe(descriptor):
+            info = fstat(descriptor)
+            offsets.append(os.lseek(descriptor, 0, os.SEEK_CUR))
+            if len(offsets) == 1:
+                with path.open('ab') as growing:
+                    growing.write(addition)
+            return info
+
+        with patch.object(b.os, 'fstat', side_effect=observe):
+            with self.assertRaisesRegex(ValueError, '^plan file changed while reading$'):
+                b._read_plan_text(path)
+        self.assertEqual(offsets, [0, len(document) + 1])
+        self.assertEqual(path.read_bytes(), document + addition)
+
 
 class SelfCheckDuplicateRoutingTests(unittest.TestCase):
     """Exercise the actual source checker without a workspace fixture."""

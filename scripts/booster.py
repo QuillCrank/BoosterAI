@@ -36,6 +36,33 @@ def reject_json_constant(_value):
     raise ValueError('non-finite JSON number')
 
 
+def _read_plan_text(path):
+    """Decode a complete UTF-8 plan, capping regular reads at the opening size plus one."""
+    with path.open('rb') as stream:
+        opened = os.fstat(stream.fileno())
+        if stat.S_ISREG(opened.st_mode):
+            # Use the raw stream so read-ahead cannot exceed the growth probe.
+            raw = stream.raw
+            remaining = opened.st_size + 1
+            chunks = []
+            while remaining:
+                chunk = raw.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            current = os.fstat(stream.fileno())
+            # A complete unchanged file leaves only the probe byte unread.
+            require(remaining == 1 and opened.st_size == current.st_size
+                    and opened.st_mtime_ns == current.st_mtime_ns,
+                    'plan file changed while reading')
+            document = b''.join(chunks)
+            del chunks
+        else:
+            document = stream.read()
+    return document.decode('utf-8-sig').replace('\r\n', '\n').replace('\r', '\n')
+
+
 def instant(value):
     require(isinstance(value, str), 'timestamp must be string')
     result = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
@@ -758,7 +785,7 @@ def main():
             result = self_check(root)
         elif args.command == 'validate':
             try:
-                plan_text = Path(args.plan).read_text(encoding='utf-8-sig')
+                plan_text = _read_plan_text(Path(args.plan))
             except OSError:
                 raise ValueError('plan file unreadable') from None
             try:
