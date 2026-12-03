@@ -1,5 +1,7 @@
+from contextlib import redirect_stderr, redirect_stdout
 import datetime as dt
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -51,6 +53,45 @@ class ProjectIndexReadBudgetTests(unittest.TestCase):
                 self.assertEqual(sum(count for count, _ in reads), len(content) + 1)
                 self.assertEqual(sum(size for _, size in reads), len(content) + 1)
                 self.assertEqual(path.stat().st_size, new_size)
+
+
+class DailyLogPreconditionTests(unittest.TestCase):
+    def test_log_existing_daily_read_error_rejects_before_retention_or_append(self):
+        project = Path('selected-project')
+        root = project / '_boosterAI'
+        now = dt.datetime(2026, 11, 24, tzinfo=dt.timezone.utc)
+        today = root / 'logs/2026-11-24.jsonl'
+        argv = ['project_tools.py', 'log', '--root', str(project), '--summary', 'work checkpoint']
+        fault = PermissionError(13, 'synthetic read failure', 'private-test-path')
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(p, 'workspace', return_value=root),
+            patch.object(p, 'utc_now', return_value=now),
+            patch.object(p, 'locked') as acquire_lock,
+            patch.object(p, 'safe', side_effect=lambda base, name: base / name),
+            patch.object(Path, 'mkdir'),
+            patch.object(Path, 'exists', return_value=True),
+            patch.object(Path, 'read_bytes', autospec=True) as read_daily,
+            patch.object(p, 'deletion_plan') as plan,
+            patch.object(Path, 'open') as append,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            def fail_daily_read(_path):
+                acquire_lock.return_value.__enter__.assert_called_once_with()
+                acquire_lock.return_value.__exit__.assert_not_called()
+                raise fault
+
+            read_daily.side_effect = fail_daily_read
+            self.assertEqual(p.main(), 1)
+            acquire_lock.assert_called_once_with(root)
+            acquire_lock.return_value.__exit__.assert_called_once()
+            read_daily.assert_called_once_with(today)
+            plan.assert_not_called()
+            append.assert_not_called()
+
+        self.assertEqual(stdout.getvalue(), json.dumps({'error': 'existing daily log unreadable'}) + '\n')
+        self.assertEqual(stderr.getvalue(), '')
 
 
 class ProjectToolsTests(unittest.TestCase):
