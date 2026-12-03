@@ -223,7 +223,47 @@ def _audit_request_fits(document, bundle):
     return True
 
 
-def main(argv=None):
+def _write_output(output, text, *, owned_stdout):
+    """Report incomplete output and manage only the original standalone stream."""
+    if output is None:
+        return True
+    owned = output is owned_stdout
+    try:
+        if output.write(text) == len(text):
+            if owned:
+                output.flush()
+            return True
+    except OSError:
+        if not owned:
+            raise
+
+    if owned:
+        # Prevent a second flush of the failed pipe during interpreter shutdown.
+        try:
+            output.close()
+        except OSError:
+            pass
+    print("flow card output unavailable", file=sys.stderr)
+    return False
+
+
+class _FlowCardsArgumentParser(argparse.ArgumentParser):
+    """Check help delivery using the same stream ownership as result output."""
+
+    def __init__(self, *, owned_stdout, **kwargs):
+        super().__init__(**kwargs)
+        self._owned_stdout = owned_stdout
+
+    def print_help(self, file=None):
+        output = sys.stdout if file is None else file
+        if output is None:
+            super().print_help(file)
+            return
+        if not _write_output(output, self.format_help(), owned_stdout=self._owned_stdout):
+            self.exit(1)
+
+
+def main(argv=None, *, _owned_stdout=None):
     """Expose bounded, non-executing source/draft operations on standard input.
 
     ``drafts`` reads UTF-8 Markdown directly. ``audit``, ``preview`` and ``bind``
@@ -233,7 +273,7 @@ def main(argv=None):
     Return JSON with exit 0 on success or 2 on invalid input. Source text and
     task descriptions are never written to files or executed.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = _FlowCardsArgumentParser(description=__doc__, owned_stdout=_owned_stdout)
     parser.add_argument("mode", choices=("drafts", "audit", "preview", "bind"))
     args = parser.parse_args(argv)
     try:
@@ -261,12 +301,18 @@ def main(argv=None):
                     _TASKS._validation_request_fits(result["card_source"], result["card_bundle"]),
                     "bound source and cards exceed compact validation request limit",
                 )
-        print(json.dumps(result, ensure_ascii=True, sort_keys=True))
-        return 0
+        response = json.dumps(result, ensure_ascii=True, sort_keys=True)
+        status = 0
     except (ValueError, TypeError, UnicodeError, RecursionError) as error:
-        print(json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True))
-        return 2
+        response = json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True)
+        status = 2
+
+    if not _write_output(sys.stdout, response + "\n", owned_stdout=_owned_stdout):
+        return 1
+    return status
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # runpy.run_path on a script uses __main__ without a script loader.
+    owned_stdout = sys.__stdout__ if __loader__ is not None else None
+    raise SystemExit(main(_owned_stdout=owned_stdout))

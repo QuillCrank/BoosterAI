@@ -192,13 +192,37 @@ def utc_now(value=None):
     return value.astimezone(dt.timezone.utc)
 
 
+class _StrictLogJSONError(ValueError):
+    """Identify a duplicate member or nonstandard JSON constant in a daily log."""
+
+
+def _read_log_rows(content):
+    """Decode daily JSONL with unique object members and standard constants."""
+    def unique_fields(pairs):
+        """Reject repeated member names at every decoded object depth."""
+        fields = {}
+        for name, value in pairs:
+            if name in fields:
+                raise _StrictLogJSONError('invalid daily log JSON; preserved')
+            fields[name] = value
+        return fields
+
+    def reject_constant(_literal):
+        """Refuse the decoder extensions for NaN and infinity."""
+        raise _StrictLogJSONError('invalid daily log JSON; preserved')
+
+    return [json.loads(line, object_pairs_hook=unique_fields,
+                       parse_constant=reject_constant)
+            for line in content.decode('utf-8').splitlines() if line]
+
+
 def log_identity(root, relative, cutoff):
     require(re.fullmatch(r'logs/\d{4}-\d{2}-\d{2}\.jsonl',relative) is not None,'not an exact daily log path')
     require(dt.date.fromisoformat(Path(relative).stem)<=cutoff.date(),'active/recent log cannot be deleted')
     path=safe(root,relative)
     require(path.is_file(),'not a regular log')
     info=path.stat();content=path.read_bytes()
-    rows=[json.loads(line) for line in content.decode('utf-8').splitlines() if line]
+    rows=_read_log_rows(content)
     require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'unrecognized log ownership')
     try:
         observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
@@ -295,7 +319,10 @@ def log_event(project, summary, status='work', evidence=None, now=None):
         separator=b''
         if today.exists():
             previous=today.read_bytes()
-            rows=[json.loads(line) for line in previous.decode('utf-8').splitlines() if line]
+            try:
+                rows = _read_log_rows(previous)
+            except _StrictLogJSONError:
+                raise ValueError('existing daily file is not owned log') from None
             require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'existing daily file is not owned log')
             if not previous.endswith(b'\n'):separator=b'\n'
         with today.open('ab') as stream:stream.write(separator+(json.dumps(entry,ensure_ascii=True)+'\n').encode('utf-8'))
