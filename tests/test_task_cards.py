@@ -526,6 +526,32 @@ class TaskCardTests(unittest.TestCase):
 class TaskCardWindowsPathTests(unittest.TestCase):
     """Exercise declared Windows paths using only in-memory task-card data."""
 
+    def test_file_claims_compare_canonical_caseless_paths(self):
+        """Reject aliases whose case folds differ only in normalization."""
+        lower_path = "case/\u0390.txt"
+        upper_path = "case/\u03aa\u0301.txt"
+        distinct_path = "case/\u03aa.txt"
+        first = task_slice("first", owner="first", writes={lower_path: "first"})
+        second = task_slice("second", owner="second", writes={distinct_path: "second"})
+        source = {"revision": "r1", "nodes": [
+            {"id": "work", "depends_on": [], "slices": [first, second]},
+        ]}
+        bundle = cards.generate_cards(source)
+        self.assertEqual(bundle["cards"][0]["file_owners"], {lower_path: "first"})
+        self.assertEqual(bundle["cards"][1]["file_owners"], {distinct_path: "second"})
+        self.assertTrue(cards.validate_cards(source, bundle)["valid"])
+
+        second["file_owners"] = {upper_path: "second"}
+        with self.assertRaisesRegex(ValueError, "^conflicting file owners$"):
+            cards.generate_cards(source)
+        with self.assertRaisesRegex(ValueError, "^conflicting file owners$"):
+            cards.validate_cards(source, bundle)
+
+        second["file_owners"] = {}
+        second["read_files"] = [upper_path]
+        with self.assertRaisesRegex(ValueError, "^unordered declared file conflict: first, second$"):
+            cards.generate_cards(source)
+
     def test_space_padded_device_stems_are_rejected(self):
         """Reject reserved filenames and directory components in both path fields."""
         for path in ("NUL .txt", "reports/cOm1  .json", "reports/lpt\u00b2 .metadata/result.txt"):

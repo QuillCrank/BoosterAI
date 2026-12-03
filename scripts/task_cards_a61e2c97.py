@@ -15,6 +15,7 @@ import json
 import math
 from pathlib import Path
 import sys
+import unicodedata
 
 
 _CORE_PATH = Path(__file__).resolve().with_name("continuity_plan_64e9b1c2.py")
@@ -59,13 +60,17 @@ def _text(value, name):
 
 
 def _key(value):
-    """Create a conservative Unicode/case comparison key for one string.
-
-    ``value`` is already validated text. Return NFC-normalized case-folded text
-    without accessing files. This lexical key cannot identify every filesystem
-    alias, concurrent replacement, hardlink or reparse-point escape.
-    """
+    """Compare validated identifiers and descriptive text as NFC, then casefold."""
     return _CORE._file_key(value)
+
+
+def _path_key(path):
+    """Return a canonical caseless key for an already validated path.
+
+    Normalize before and after folding because folding can introduce
+    combining characters. Original paths and physical identities are untouched.
+    """
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", path).casefold())
 
 
 def _fields(value, required, name):
@@ -132,7 +137,7 @@ def _texts(value, name, *, allow_empty=True, paths=False):
         if paths:
             _require(len(item) <= _MAX_PATH_LENGTH, "path length limit exceeded")
             _CORE._relative(item)
-        key = _key(item)
+        key = _path_key(item) if paths else _key(item)
         _require(key not in keys, "duplicate " + name)
         keys.add(key)
         result.append(item)
@@ -155,7 +160,7 @@ def _owners(value):
         path = _text(path, "file owner path")
         _require(len(path) <= _MAX_PATH_LENGTH, "path length limit exceeded")
         _CORE._relative(path)
-        key = _key(path)
+        key = _path_key(path)
         _require(key not in keys, "duplicate claimed file")
         keys.add(key)
         result[path] = _text(owner, "file owner")
@@ -236,14 +241,14 @@ def _prepare(source):
             file_references += len(item["file_owners"]) + len(item["read_files"])
             _require(file_references <= _MAX_FILE_REFERENCES, "file reference limit exceeded")
             for path, owner in item["file_owners"].items():
-                key = _key(path)
+                key = _path_key(path)
                 _require(key not in owners or owners[key] == owner,
                          "conflicting file owners")
                 owners[key] = owner
         nodes[node_id] = {"id": node_id, "depends_on": node_dependencies,
                           "slices": sorted(node_slices)}
     ordered_paths = sorted(set(owners) | {
-        _key(path) for item in slices.values() for path in item["read_files"]
+        _path_key(path) for item in slices.values() for path in item["read_files"]
     })
     for path in ordered_paths:
         prefix = path + "/"
@@ -272,8 +277,8 @@ def _prepare(source):
             _require(dependency_node == node_id or dependency_node in node_ancestors[node_id],
                      "cross-node slice dependency missing from source graph")
     order, ancestors = _CORE.dependency_order(dependencies)
-    writes = {item: {_key(path) for path in slices[item]["file_owners"]} for item in order}
-    reads = {item: {_key(path) for path in slices[item]["read_files"]} for item in order}
+    writes = {item: {_path_key(path) for path in slices[item]["file_owners"]} for item in order}
+    reads = {item: {_path_key(path) for path in slices[item]["read_files"]} for item in order}
     for index, first in enumerate(order):
         for second in order[index + 1:]:
             conflict = (writes[first] & (writes[second] | reads[second])
