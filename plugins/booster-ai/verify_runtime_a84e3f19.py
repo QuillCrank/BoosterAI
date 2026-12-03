@@ -198,11 +198,11 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
     checkout_match = None
     checkout_mismatches = []
     if checkout_root is not None:
-        for name in sorted(files):
-            if name not in {"AGENTS.md", "README.md"}:
-                if _file_digest(checkout_root, name) != files[name]:
-                    checkout_mismatches.append(name)
-        checkout_match = True
+        checkout_files = sorted(files.keys() - {"AGENTS.md", "README.md"})
+        for name in checkout_files:
+            if _file_digest(checkout_root, name) != files[name]:
+                checkout_mismatches.append(name)
+        checkout_match = bool(checkout_files)
 
     try:
         closing_raw, closing_info = _read_manifest(manifest_path)
@@ -215,6 +215,8 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
         or closing_info.st_mtime_ns != manifest_info.st_mtime_ns
     ):
         raise ValueError("manifest changed during verification")
+    if checkout_match is False:
+        raise ValueError("manifest contains no comparable checkout files")
     if checkout_mismatches:
         raise CheckoutMismatchError(checkout_mismatches)
 

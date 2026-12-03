@@ -55,6 +55,44 @@ class VerifyRuntimeClosingManifestTests(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         return status, json.loads(output.getvalue())
 
+    def test_checkout_requires_at_least_one_comparable_source(self):
+        """A verified runtime with only rendered docs does not verify a checkout."""
+        plugin = self.directory / "docs-only"
+        runtime = plugin / "runtime"
+        runtime.mkdir(parents=True)
+        verifier = plugin / self.verifier.name
+        verifier.write_bytes(self.verifier.read_bytes())
+        main = runpy.run_path(str(verifier))["main"]
+        content = b"# Rendered guide\n"
+        names = ("AGENTS.md", "README.md")
+        for name in names:
+            (runtime / name).write_bytes(content)
+        manifest = json.dumps({
+            "format": "boosterai-plugin-runtime-v1",
+            "source_commit": SOURCE_COMMIT,
+            "files": {name: sha256(content).hexdigest() for name in names},
+        }).encode("utf-8")
+        (runtime / "manifest.json").write_bytes(manifest)
+        pin = ["--expected-manifest-sha256", sha256(manifest).hexdigest()]
+
+        for explicit in (False, True):
+            with self.subTest(explicit_checkout=explicit):
+                output, errors = StringIO(), StringIO()
+                checkout = ["--checkout-root", str(self.matching_checkout)] if explicit else []
+                with redirect_stdout(output), redirect_stderr(errors):
+                    code = main([*pin, *checkout])
+                self.assertEqual(errors.getvalue(), "")
+                result = json.loads(output.getvalue())
+                if explicit:
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result, {
+                        "status": "INVALID", "error": "manifest contains no comparable checkout files",
+                    })
+                else:
+                    self.assertEqual(code, 0)
+                    self.assertEqual(result["status"], "VERIFIED")
+                    self.assertIsNone(result["checkout_match"])
+
     def test_stable_manifest_preserves_success_and_ordered_mismatch(self):
         self.assertEqual(self.run_cli(self.matching_checkout), (0, {
             "status": "VERIFIED",
