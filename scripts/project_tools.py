@@ -1264,7 +1264,10 @@ def main():
             kinds = args.kind or [None]
             if len(set(queries)) > 1 or len(set(kinds)) > 1:
                 local_search.exit(2, 'conflicting project index filter values\n')
-            result = search_project_index(args.root[0], queries[0], kinds[0])
+            try:
+                result = search_project_index(args.root[0], queries[0], kinds[0])
+            except OSError:
+                raise ValueError('project index unreadable') from None
         elif args.command=='log':result=log_event(args.root,args.summary,args.status,args.evidence)
         elif args.command=='register-helper':result=register_helper(args.root,args.name,args.version,args.source,args.evidence,args.target,args.source_scope,args.function_docs_reviewed)
         else:

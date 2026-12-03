@@ -276,6 +276,27 @@ class ProjectIndexTests(unittest.TestCase):
 
 
 class ProjectIndexSearchRootTests(unittest.TestCase):
+    def test_read_error_reports_fixed_json_before_opening_any_source(self):
+        argv = ['project_tools.py', 'search-project-index', '--root', '.']
+        project = Path('selected project')
+        stdout, stderr = StringIO(), StringIO()
+        with (
+            patch.object(sys, 'argv', argv),
+            patch.object(p, 'repository_root', return_value=project),
+            patch.object(p, 'safe') as safe,
+            patch.object(p, 'project_index_read_file',
+                         side_effect=PermissionError(13, 'private OS detail', 'private index path')) as read_file,
+            patch.object(p, 'project_index_parse') as parse_index,
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            self.assertEqual(p.main(), 1)
+        safe.assert_called_once_with(project, p.PROJECT_INDEX_PATH)
+        read_file.assert_called_once_with(project, p.PROJECT_INDEX_PATH, include_bytes=True)
+        parse_index.assert_not_called()
+        self.assertEqual(json.loads(stdout.getvalue()), {'error': 'project index unreadable'})
+        self.assertEqual(stderr.getvalue(), '')
+
     def test_rejects_empty_blank_and_repeated_roots_before_search(self):
         cases = (
             ('--root', ''),
