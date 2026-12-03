@@ -465,5 +465,32 @@ class FlowBindBudgetTests(unittest.TestCase):
             self.assertEqual(flow.bind_node(SYNTHETIC_DOCUMENT, drafts, "C", slices), bound)
 
 
+class FlowBindSnapshotTests(unittest.TestCase):
+    def test_bound_card_source_is_independent_of_caller_slices(self):
+        """Keep nested input, returned source and validated bundle independent."""
+        document = '\x60\x60\x60mermaid\nflowchart TD\nA[Read sample] --> B[Compare sample]\n\x60\x60\x60\n'
+        drafts = flow.generate_drafts(document)
+        slices = [task_slice("piece")]
+        result = flow.bind_node(document, drafts, "A", slices)
+        source = result["card_source"]
+        cards = result["card_bundle"]
+        original_source = copy.deepcopy(source)
+        original_cards = copy.deepcopy(cards)
+
+        slices[0]["inputs"].append("Later caller input")
+        slices[0]["real_test"]["expected"] = "Later caller expectation"
+        self.assertEqual(source, original_source)
+        self.assertEqual(cards, original_cards)
+        self.assertTrue(flow._TASKS.validate_cards(source, cards)["valid"])
+
+        updated_caller = copy.deepcopy(slices)
+        bound_slice = source["nodes"][0]["slices"][0]
+        bound_slice["file_owners"]["work/piece.py"] = "Another owner"
+        bound_slice["real_test"]["expected"] = "Later returned expectation"
+        self.assertEqual(slices, updated_caller)
+        self.assertEqual(cards, original_cards)
+        self.assertTrue(flow._TASKS.validate_cards(original_source, cards)["valid"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
