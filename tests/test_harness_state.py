@@ -1,5 +1,6 @@
 """Acceptance checks for bounded, cooperative project-local harness state."""
 
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import os
@@ -103,6 +104,28 @@ class HarnessStateTests(unittest.TestCase):
                 self.assertEqual(hashlib.sha256(path.read_bytes()).digest(), digest)
                 self.assertEqual((before.st_ino, before.st_size, before.st_mtime_ns),
                                  (after.st_ino, after.st_size, after.st_mtime_ns))
+
+    def test_short_valid_json_snapshot_is_rejected(self):
+        prefix = b'{"format":"boosterai-harness-v1","tasks":{}}'
+        content = prefix + b' \r\n'
+        original_open = os.fdopen
+
+        @contextmanager
+        def short_open(fd, mode):
+            with original_open(fd, mode) as stream:
+                read = stream.read
+                with patch.object(stream, 'read', side_effect=lambda _limit: read(len(prefix))):
+                    yield stream
+
+        with state.locked(self.project):
+            path = self.project / state.STATE
+            path.write_bytes(content)
+            before = state._identity(path.stat())
+            with patch.object(state.os, 'fdopen', side_effect=short_open):
+                with self.assertRaisesRegex(ValueError, '^harness state identity changed$'):
+                    state.read(self.project)
+            self.assertEqual(state.read(self.project)[1], content)
+            self.assertEqual(state._identity(path.stat()), before)
 
     def test_exact_size_limit_is_readable(self):
         prefix = b'{"format":"boosterai-harness-v1","value":"'
