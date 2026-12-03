@@ -9,6 +9,7 @@ executable dependency DAG or proof that any action or acceptance test ran.
 """
 
 import hashlib
+from html.entities import html5
 from io import StringIO
 import re
 import unicodedata
@@ -25,11 +26,23 @@ _ENDPOINT = rf"{_IDENTIFIER}(?:\[{_TEXT}\]|\{{{_TEXT}\}})?"
 _EDGE = re.compile(rf"^\s*(?P<left>{_ENDPOINT})\s*-->(?:\|(?P<branch>{_TEXT})\|)?\s*(?P<right>{_ENDPOINT})\s*$")
 _NODE = re.compile(rf"^(?P<id>{_IDENTIFIER})(?:\[(?P<action>{_TEXT})\]|\{{(?P<decision>{_TEXT})\}})?$")
 _FENCE = re.compile(r"^(?P<indent>[ \t]*)(?P<marker>`{3,}|~{3,})(?P<rest>[^\r\n]*)$")
+_LIST_MARKER = re.compile(r"^ {0,3}(?P<marker>[-+*]|[0-9]{1,9}[.)])(?=[ \t]|$)")
+_QUOTE_PREFIX = re.compile(r"^ {0,3}> ?")
+_THEMATIC_BREAK = re.compile(r"^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_BLOCK_START = re.compile(r"^ {0,3}(?:>|#{1,6}(?=[ \t]|$))")
+_SETEXT_UNDERLINE = re.compile(r"(?:=+|-+)[ \t]*$")
+_DECODED_MERMAID_INFO = re.compile(r"^mermaid(?:[ \t]|\Z)", re.IGNORECASE | re.ASCII)
+_INFO_REFERENCE = re.compile(
+    r"\\[\\&]|&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]*);"
+)
 _MERMAID_INFO = re.compile(r"^mermaid(?:[ \t]|$)", re.IGNORECASE)
 _CONTAINER_PREFIX = r"[ \t]*(?:(?:>[ \t]*)|(?:(?:[-+*]|[0-9]+[.)])[ \t]+))*"
 _CONTAINER_MERMAID = re.compile(
     rf"^{_CONTAINER_PREFIX}(?:`{{3,}}|~{{3,}})[ \t]*mermaid(?:[ \t]|$)",
     re.IGNORECASE,
+)
+_CONTAINER_FENCE = re.compile(
+    rf"^{_CONTAINER_PREFIX}(?:`{{3,}}|~{{3,}})(?P<rest>[^\r\n]*)$"
 )
 _RAW_HTML = re.compile(
     rf"^{_CONTAINER_PREFIX}<(?:[A-Za-z][A-Za-z0-9-]*(?:[ \t/>]|$)|[!?/])",
@@ -65,6 +78,62 @@ def _label(value, name):
     return value
 
 
+def _list_item(text, paragraph, previous_kind):
+    """Recognize an outer item's content column, kind and first content.
+
+    Empty items and new ordered lists starting at a number other than one
+    cannot interrupt a paragraph. A thematic break takes precedence.
+    """
+    match = _LIST_MARKER.match(text)
+    if match is None or _THEMATIC_BREAK.fullmatch(text):
+        return None
+    marker = match.group("marker")
+    ordered = marker[0].isdigit()
+    kind = marker[-1]
+    tail = text[match.end():]
+    body = tail.lstrip(" \t")
+    cannot_interrupt = kind != previous_kind and (not body or ordered and int(marker[:-1]) != 1)
+    if paragraph and cannot_interrupt:
+        return None
+    uncertain = paragraph is None and cannot_interrupt
+    end = len(text) - len(body)
+    column = len(text[:end].expandtabs(4))
+    if not body:
+        return match.end() + 1, kind, None, uncertain
+    if column - match.end() > 4:
+        return match.end() + 1, kind, "", uncertain
+    return column, kind, body, uncertain
+
+
+def _decode_info_reference(match):
+    """Decode one strict reference, preserving escapes and unknown names."""
+    reference = match.group()
+    if not reference.startswith("&#"):
+        return html5.get(reference[1:], reference)
+    digits = reference[2:-1]
+    codepoint = int(digits[1:], 16) if digits[0] in "xX" else int(digits)
+    if not 0 < codepoint <= 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+        return "\uFFFD"
+    return chr(codepoint)
+
+
+def _is_mermaid_info(info):
+    """Recognize Mermaid's language token after one pass over fence info."""
+    decoded = _INFO_REFERENCE.sub(_decode_info_reference, info)
+    return bool(_DECODED_MERMAID_INFO.match(decoded.strip(" \t")))
+
+
+def _is_fence_closer(match, opening, *, ascii_tail):
+    """Match a fence marker with the quote or ordinary-block blank tail."""
+    if match is None:
+        return False
+    marker = match["marker"]
+    tail = match["rest"]
+    blank = not (tail.strip(" \t") if ascii_tail else tail.strip())
+    return (marker[0] == opening[0] and len(marker) >= len(opening)
+            and blank)
+
+
 def _diagram(document):
     """Extract the one exactly spelled Mermaid fenced block from Markdown text.
 
@@ -72,6 +141,11 @@ def _diagram(document):
     the exact inner block text, preserving original line endings for hashing.
     Recognize enclosing ordinary code fences before considering Mermaid fences,
     so example text inside another fenced block is never treated as a graph.
+    A nonblank dedent ends an ordinary fence owned by a list item.
+    After optional blank quote lines, a flush ordinary fence at a known
+    top-level quote boundary keeps marked lines literal until closure or
+    the end of the quote. A verified closer permits another such fence.
+    A blank quote line can also end a recognized plain quoted paragraph.
     A missing, repeated, unsupported, ambiguous or unterminated fence raises
     ValueError. HTML blocks and Mermaid fences inside list or quote containers
     are rejected rather than interpreted. This is a narrow Markdown profile, not
@@ -81,41 +155,143 @@ def _diagram(document):
     _require(isinstance(document, str) and len(document) <= _MAX_DOCUMENT_CHARS,
              "invalid or oversized Markdown document")
     state = None
+    quote_fence = None
+    top_level_quote = False
+    quoted_paragraph = False
+    list_indent = 0
+    list_kind = None
+    nested_list_content = False
+    empty_item = False
+    uncertain_list = False
+    paragraph = False
     captured = []
     content = []
     # Recognize CR/LF endings and retain them for hashing.
     for line in StringIO(document, newline=""):
         text = line.rstrip("\r\n")
+        quote = _QUOTE_PREFIX.match(text)
+        if quote_fence is not None:
+            if quote is not None:
+                closing = _FENCE.fullmatch(text[quote.end():])
+                if _is_fence_closer(closing, quote_fence, ascii_tail=True):
+                    indent = closing["indent"]
+                    _require("\t" not in indent, "ambiguous Markdown fence")
+                    if len(indent) <= 3:
+                        quote_fence = None
+                        top_level_quote = False
+                continue
+            # A fenced code block has no lazy continuation outside the quote.
+            quote_fence = None
+        previous_top_level_quote = top_level_quote
+        top_level_quote = False
         match = _FENCE.fullmatch(text)
+        body = text.lstrip(" \t")
+        indent_width = len(text[:len(text) - len(body)].expandtabs(4))
+        if state is not None and body and indent_width < state["list_indent"]:
+            # Reprocess this line outside the finished list fence, even if it
+            # could have closed the fence at its original indentation.
+            state = None
         if state is None:
             _require("<!--" not in text, "unsupported Markdown HTML comment context")
             _require(not _RAW_HTML.match(text), "unsupported Markdown HTML block")
             if not match:
                 _require(not _CONTAINER_MERMAID.match(text), "unsupported Mermaid container")
-            if not match:
+                container = _CONTAINER_FENCE.match(text)
+                _require(container is None or not _is_mermaid_info(container["rest"]),
+                         "unsupported Mermaid container")
+            if not body:
+                if empty_item:
+                    # A marker-only item can have content on the next line,
+                    # but a second blank line leaves the item empty.
+                    list_indent = 0
+                    list_kind = None
+                    empty_item = False
+                    uncertain_list = False
+                paragraph = False
                 continue
-            indent, marker, rest = (match.group(name) for name in ("indent", "marker", "rest"))
-            _require("\t" not in indent and len(indent) <= 3, "ambiguous Markdown fence")
+            empty_item = False
+            if not list_indent or indent_width < list_indent:
+                item = _list_item(text, paragraph, list_kind)
+                if item is not None:
+                    list_indent, list_kind, body, uncertain_list = item
+                    nested_list_content = False
+                    indent_width = list_indent
+                    empty_item = body is None
+                    body = body or ""
+                    paragraph = False
+                    match = _FENCE.fullmatch(body)
+                elif match or paragraph is False or _BLOCK_START.match(text) or _THEMATIC_BREAK.fullmatch(text):
+                    list_indent = 0
+                    list_kind = None
+                    uncertain_list = False
+                elif paragraph is None and list_indent:
+                    uncertain_list = True
+            if not match:
+                top_level_quote = quote is not None and not list_indent
+                if top_level_quote and (not previous_top_level_quote or quoted_paragraph):
+                    quoted_body = text[quote.end():]
+                    if not quoted_body.strip(" \t"):
+                        # A blank can mark a new leaf only in a known quote context.
+                        top_level_quote = False
+                        quoted_paragraph = False
+                        paragraph = False
+                        continue
+                    quoted = _FENCE.fullmatch(quoted_body)
+                    # Only a flush leaf at a known boundary is outside a
+                    # nested list or untracked fence in the quote.
+                    if not previous_top_level_quote and quoted is not None and not quoted["indent"]:
+                        marker, rest = quoted["marker"], quoted["rest"]
+                        if marker[0] != "`" or "`" not in rest:
+                            quote_fence = marker
+                            quoted_paragraph = False
+                            paragraph = False
+                            continue
+                    # Only plain, unindented text can continue the tracked paragraph.
+                    quoted_paragraph = (quoted is None and not quoted_body.startswith((" ", "\t"))
+                                        and not (_BLOCK_START.match(quoted_body) or _LIST_MARKER.match(quoted_body)
+                                                 or _THEMATIC_BREAK.fullmatch(quoted_body)
+                                                 or _SETEXT_UNDERLINE.fullmatch(quoted_body)))
+                relative_indent = max(0, indent_width - list_indent)
+                thematic = _THEMATIC_BREAK.fullmatch(body)
+                if body.startswith(">") or list_indent and not thematic and _LIST_MARKER.match(body):
+                    if list_indent:
+                        nested_list_content = True
+                    # A nested container can continue lazily only if its leaf
+                    # is a paragraph, which this profile does not inspect.
+                    paragraph = None
+                else:
+                    setext = (paragraph and list_indent <= indent_width <= list_indent + 3
+                              and _SETEXT_UNDERLINE.fullmatch(body))
+                    paragraph = (bool(body) and (paragraph is not False or relative_indent <= 3)
+                                 and not setext and not thematic and not _BLOCK_START.match(body))
+                continue
+            _require(not uncertain_list, "ambiguous Markdown list fence")
+            marker, rest = match["marker"], match["rest"]
+            # Inline list fences match the extracted body, so inspect the raw prefix for tabs.
+            prefix = text[:-(len(marker) + len(rest))]
+            # The outer column is insufficient once an untracked nested container appears.
+            indent_base = 0 if nested_list_content else list_indent
+            _require("\t" not in prefix and indent_width - indent_base <= 3,
+                     "ambiguous Markdown fence")
             _require(marker[0] != "`" or "`" not in rest, "ambiguous Markdown fence")
-            info = rest.strip()
-            mermaid = bool(_MERMAID_INFO.match(info))
+            mermaid = bool(_MERMAID_INFO.match(rest.strip()))
             if mermaid:
                 _require(text == "```mermaid", "unsupported Mermaid fence")
                 content = []
-            state = {"marker": marker, "mermaid": mermaid}
+            state = {"marker": marker, "mermaid": mermaid, "list_indent": list_indent,
+                     "indent_base": indent_base}
+            paragraph = False
             continue
-        if match:
-            indent, marker, rest = (match.group(name) for name in ("indent", "marker", "rest"))
-            opening = state["marker"]
-            closes = (marker[0] == opening[0] and len(marker) >= len(opening)
-                      and not rest.strip())
-            if closes:
-                _require("\t" not in indent and len(indent) <= 3, "ambiguous Markdown fence")
-                if state["mermaid"]:
-                    _require(text == "```", "unsupported Mermaid closing fence")
-                    captured.append("".join(content))
-                state = None
-                continue
+        if _is_fence_closer(match, state["marker"],
+                            ascii_tail=state["list_indent"] > 0):
+            indent = match["indent"]
+            _require("\t" not in indent and len(indent) - state["indent_base"] <= 3,
+                     "ambiguous Markdown fence")
+            if state["mermaid"]:
+                _require(text == "```", "unsupported Mermaid closing fence")
+                captured.append("".join(content))
+            state = None
+            continue
         if state["mermaid"]:
             content.append(line)
     _require(state is None, "unterminated Markdown fence")

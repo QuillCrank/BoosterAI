@@ -244,6 +244,221 @@ class MermaidFixtureTests(unittest.TestCase):
         result = schema.parse_mermaid(inside_python + actual)
         self.assertEqual([node["id"] for node in result["nodes"]], ["A", "B"])
 
+    def test_mermaid_lookalike_inside_an_ordinary_quoted_fence_is_literal(self):
+        """Ignore a fenced quote's literal example and retain the actual graph."""
+        actual = document(["A[Actual] --> B[End]"])
+        example = document(["C[Example] --> D[End]"]).removeprefix("# Fixture\n\n")
+        for ending in ("\n", "\r\n", "\r"):
+            graph = actual.replace("\n", ending)
+            baseline = schema.parse_mermaid(graph)
+            for marker in ("````", "~~~"):
+                quoted = "> " + marker + "markdown\n"
+                quoted += "".join("> " + line for line in example.splitlines(keepends=True))
+                quoted += "> " + marker + "\n\n"
+                with self.subTest(ending=repr(ending), marker=marker):
+                    result = schema.parse_mermaid(quoted.replace("\n", ending) + graph)
+                    self.assertEqual(result["nodes"], baseline["nodes"])
+                    self.assertEqual(result["edges"], baseline["edges"])
+                    self.assertEqual(result["diagram_sha256"], baseline["diagram_sha256"])
+
+    def test_ordinary_quoted_fence_follows_leading_blank_quote_lines(self):
+        """Keep the first fenced block literal after blank quote markers."""
+        graph = document(["A[Actual] --> B[End]"])
+        fake = "> ```mermaid\n> flowchart TD\n> C[Example] --> D[End]\n> ```\n"
+        for ending in ("\n", "\r\n", "\r"):
+            expected = schema.parse_mermaid(graph.replace("\n", ending))
+            for prefix in (">\n", "> \n>  \n"):
+                for marker in ("````", "~~~"):
+                    with self.subTest(ending=ending, prefix=prefix, marker=marker):
+                        quoted = prefix + "> " + marker + "markdown\n" + fake + "> " + marker + "\n\n"
+                        raw = (quoted + graph).replace("\n", ending)
+                        result = schema.parse_mermaid(raw)
+                        self.assertEqual(result["source_sha256"], hashlib.sha256(raw.encode("utf-8")).hexdigest())
+                        expected_fields = dict(expected, source_sha256=result["source_sha256"])
+                        self.assertEqual(result, expected_fields)
+
+            with self.assertRaisesRegex(ValueError, "^unsupported Mermaid container$"):
+                schema.parse_mermaid((">\n" + fake + "\n" + graph).replace("\n", ending))
+
+    def test_consecutive_ordinary_quoted_fences_keep_literal_examples(self):
+        """Treat another ordinary fence after a known close as quoted code."""
+        graph = document(["A[Actual] --> B[End]"])
+        fake = "> ```mermaid\n> flowchart TD\n> C[Example] --> D[End]\n> ```\n"
+        for ending in ("\n", "\r\n", "\r"):
+            expected = schema.parse_mermaid(graph.replace("\n", ending))
+            for gap in ("", ">\n>  \n"):
+                for marker in ("````", "~~~"):
+                    with self.subTest(ending=ending, gap=gap, marker=marker):
+                        prefix = "> ~~~text\n> first example\n> ~~~\n" + gap
+                        quoted = "> " + marker + "markdown\n" + fake + "> " + marker + "\n\n"
+                        raw = (prefix + quoted + graph).replace("\n", ending)
+                        result = schema.parse_mermaid(raw)
+                        self.assertEqual(result, dict(expected, source_sha256=hashlib.sha256(
+                            raw.encode("utf-8")).hexdigest()))
+
+    def test_ordinary_quoted_fence_after_a_separated_paragraph(self):
+        """An explicit blank ends an ordinary paragraph at the first quote level."""
+        graph = document(["A[Actual] --> B[End]"])
+        fake = "> \x60\x60\x60mermaid\n> flowchart TD\n> C[Example] --> D[End]\n> \x60\x60\x60\n"
+        for ending in ("\n", "\r\n", "\r"):
+            expected = schema.parse_mermaid(graph.replace("\n", ending))
+            for paragraph in ("> Example.\n", "> First line.\n> Second line.\n"):
+                for marker in ("~~~~", "\x60\x60\x60\x60"):
+                    with self.subTest(ending=ending, paragraph=paragraph, marker=marker):
+                        ordinary = "> " + marker + "markdown\n" + fake + "> " + marker + "\n\n"
+                        raw = (paragraph + ">  \n>\n" + ordinary + graph).replace("\n", ending)
+                        actual = schema.parse_mermaid(raw)
+                        self.assertEqual(actual, dict(expected, source_sha256=hashlib.sha256(
+                            raw.encode("utf-8")).hexdigest()))
+        for prefix in ("> Example.\n>\n",
+                       "> - List item.\n>\n>   ~~~text\n",
+                       ">   ~~~~text\n> Literal line.\n>\n> ~~~text\n"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(
+                ValueError, "^unsupported Mermaid container$"
+            ):
+                schema.parse_mermaid(prefix + fake + "\n" + graph)
+
+    def test_ordinary_quoted_fence_releases_the_next_markdown_block(self):
+        """Process actual diagram openers after closing or leaving the quote."""
+        actual = document(["A[Actual] --> B[End]"]).removeprefix("# Fixture\n\n")
+        second = document(["C[Second] --> D[End]"]).removeprefix("# Fixture\n\n")
+        quoted_diagram = "".join("> " + line for line in second.splitlines(keepends=True))
+        ordinary = "> ~~~text\n> Literal example\n"
+        for source in (ordinary + actual, ordinary + "> ~~~\n" + actual):
+            result = schema.parse_mermaid(source)
+            self.assertEqual([row["id"] for row in result["nodes"]], ["A", "B"])
+        with self.assertRaisesRegex(ValueError, "^exactly one Mermaid block is required$"):
+            schema.parse_mermaid(ordinary + actual + second)
+        for prefix in (ordinary + "> ~~~\n", "> - Item\n>   ~~~text\n>   Literal example\n"):
+            with self.subTest(prefix=prefix), self.assertRaisesRegex(
+                ValueError, "^unsupported Mermaid container$"
+            ):
+                schema.parse_mermaid(prefix + quoted_diagram + actual)
+
+    def test_ordinary_quoted_fence_starts_fresh_after_list_dedent(self):
+        """Keep list-owned quote markers from suppressing a new root quote."""
+        graph = document(["A[Actual] --> B[End]"])
+        quote = ("> ~~~markdown\n> ```mermaid\n> flowchart TD\n"
+                 "> C[Example] --> D[End]\n> ```\n> ~~~\n\n")
+        context = ("- Item\n  > Quote in the item\n",
+                   "- Item\n\n  ~~~~text\n  > Quote marker in list code\n")
+        for prefix in context:
+            for ending in ("\n", "\r\n", "\r"):
+                with self.subTest(prefix=prefix, ending=repr(ending)):
+                    result = schema.parse_mermaid((prefix + quote + graph).replace("\n", ending))
+                    self.assertEqual([row["id"] for row in result["nodes"]], ["A", "B"])
+
+    def test_ordinary_fence_ends_at_its_list_boundary_only(self):
+        """Count dedented real diagrams while keeping root-fence examples opaque."""
+        first = document(["A[Start] --> B[End]"]).removeprefix("# Fixture\n\n")
+        second = document(["C[Start] --> D[End]"]).removeprefix("# Fixture\n\n")
+        list_fence = "- Item\n\n  ````text\n  ordinary code\n"
+        far_closer = "\n````text\n````\n"
+        closed = list_fence + "  ````\n"
+        inline_closed = "- ````text\n  ordinary code\n  ````\n"
+        ordinary = "````text\n- This is code\n" + first + "````\n"
+        indented_root = "  " + ordinary
+        cases = (
+            ("single diagram", second, ["C", "D"]),
+            ("two diagrams", first + second, None),
+            ("implicit list close", list_fence + first + far_closer + second, None),
+            ("dedented fence opener", list_fence + first, ["A", "B"]),
+            ("ordered item", "1. Item\n\n   ````text\n   ordinary code\n" + first, ["A", "B"]),
+            ("lazy item paragraph", "- Item\nlazy continuation\n\n  ````text\n" + first, ["A", "B"]),
+            ("explicit list close", closed + first + second, None),
+            ("one graph after explicit close", closed + second, ["C", "D"]),
+            ("inline list fence", inline_closed + second, ["C", "D"]),
+            ("root fence", ordinary + second, ["C", "D"]),
+            ("indented root fence", indented_root + second, ["C", "D"]),
+            ("thematic break", "- - -\n" + indented_root + second, ["C", "D"]),
+            ("ordered prose", "Prose\n2. Continued prose\n" + indented_root + second, ["C", "D"]),
+            ("marker-only item", "-\n  ````text\n" + first, ["A", "B"]),
+            ("empty item before root fence", "-\n\n" + indented_root + second, ["C", "D"]),
+            ("paragraph after list", "- Item\n\nOutside the list\n" + indented_root + second, ["C", "D"]),
+            ("heading ends item paragraph", "- Item\n  ===\nOutside\n" + indented_root + second, ["C", "D"]),
+        )
+        for name, source, expected in cases:
+            with self.subTest(case=name):
+                if expected is None:
+                    with self.assertRaisesRegex(ValueError, "^exactly one Mermaid block is required$"):
+                        schema.parse_mermaid(source)
+                else:
+                    result = schema.parse_mermaid(source)
+                    self.assertEqual([node["id"] for node in result["nodes"]], expected)
+        ambiguous = (
+            "- > Quote\nPossibly lazy text\n\n  ````text\n" + first + far_closer + second,
+            "> Quote\n2. Possibly lazy text\n   " + ordinary + second,
+        )
+        for source in ambiguous:
+            with self.assertRaisesRegex(ValueError, "^ambiguous Markdown list fence$"):
+                schema.parse_mermaid(source)
+
+    def test_ordinary_list_fence_uses_relative_content_column(self):
+        """Keep valid indented list examples opaque and detect a graph after their close."""
+        actual = document(["A[Actual] --> B[End]"])
+        opener = ("- Item\n\n    ~~~markdown\n    ```mermaid\n"
+                  "    literal\n    ```\n  ~~~\n\n")
+        closer = "- Item\n\n  ~~~text\n  Ordinary example\n    ~~~\n\n"
+        ordered = "10. ~~~text\n    Ordinary example\n    ~~~\n\n"
+        nested = ("  ```mermaid\n  flowchart TD\n"
+                  "  C[Extra] --> D[End]\n  ```\n\n")
+        for ending in ("\n", "\r\n", "\r"):
+            graph = actual.replace("\n", ending)
+            expected = schema.parse_mermaid(graph)
+            for prefix in (opener, closer, ordered):
+                with self.subTest(prefix=prefix, ending=repr(ending)):
+                    source = prefix.replace("\n", ending) + graph
+                    result = schema.parse_mermaid(source)
+                    self.assertEqual(result["source_sha256"], hashlib.sha256(source.encode()).hexdigest())
+                    self.assertEqual(result["diagram_sha256"], expected["diagram_sha256"])
+                    self.assertEqual(result["nodes"], expected["nodes"])
+                    self.assertEqual(result["edges"], expected["edges"])
+            with self.subTest(ending=repr(ending)), self.assertRaisesRegex(
+                ValueError, "^unsupported Mermaid fence$"
+            ):
+                schema.parse_mermaid((closer + nested).replace("\n", ending) + graph)
+            for prefix in ("- - Nested\n\n", "- Item\n  - Nested\n\n", "- > Nested quote\n\n"):
+                source = prefix + "    ~~~text\n    Literal example\n" + nested
+                with self.subTest(prefix=prefix, ending=repr(ending)), self.assertRaisesRegex(
+                    ValueError, "^ambiguous Markdown fence$"
+                ):
+                    schema.parse_mermaid(source.replace("\n", ending) + graph)
+
+    def test_encoded_mermaid_quote_cannot_hide_a_quoted_diagram(self):
+        """An encoded language token is still Mermaid, never an ordinary fence."""
+        actual = document(["A[Actual] --> B[End]"])
+        for token in ("m&#101;rmaid", "m&#x65;rmaid"):
+            opener = "> " + "`" * 4 + token + "\n"
+            inner = "> ```mermaid\n> flowchart TD\n> C[Extra] --> D[End]\n> ```\n"
+            for contents in ("", inner):
+                with self.subTest(token=token, contents=bool(contents)), self.assertRaisesRegex(
+                    ValueError, "^unsupported Mermaid container$"
+                ):
+                    schema.parse_mermaid(opener + contents + "> ````\n\n" + actual)
+
+
+    def test_inline_list_fence_closer_requires_ascii_blank_tail(self):
+        """Keep a non-ASCII false closer and its example in the list fence."""
+        ticks = chr(96) * 3
+        graph = document(["A[Actual] --> B[End]"]).removeprefix("# Fixture\n\n")
+        literal = ("  " + ticks + "mermaid\n  flowchart TD\n"
+                   "  C[Literal] --> D[Example]\n  " + ticks + "\n")
+        for ending in ("\n", "\r\n", "\r"):
+            expected = schema.parse_mermaid(graph.replace("\n", ending))
+            for suffix in ("\u00a0", "\u2003"):
+                raw = ("- ~~~~text\n  ~~~~" + suffix + "\n" + literal
+                       + "  ~~~~\n\n" + graph).replace("\n", ending)
+                with self.subTest(ending=ending, false_suffix=suffix):
+                    self.assertEqual(schema.parse_mermaid(raw), dict(
+                        expected, source_sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest()))
+            for suffix in ("", " ", "\t", " \t "):
+                raw = ("- ~~~~text\n  example\n  ~~~~" + suffix
+                       + "\n\n" + graph).replace("\n", ending)
+                with self.subTest(ending=ending, true_suffix=suffix):
+                    self.assertEqual(schema.parse_mermaid(raw), dict(
+                        expected, source_sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest()))
+
+
     def test_unterminated_unrelated_fence_invalidates_the_document(self):
         """An ambiguous open code fence cannot be silently ignored."""
         actual = document(["A[Actual] --> B[End]"])
