@@ -8,7 +8,7 @@ from pathlib import Path
 import stat
 from types import SimpleNamespace
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -167,6 +167,8 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                         redirect_stdout(io.StringIO()) as stdout, redirect_stderr(errors),
                         patch.object(errors, 'write', wraps=errors.write) as write,
                         patch.object(errors, 'close', wraps=errors.close) as close,
+                        patch.object(FRESHNESS.argparse.ArgumentParser, 'error', autospec=True,
+                                     side_effect=FRESHNESS.argparse.ArgumentParser.error) as native_error,
                         patch.object(FRESHNESS, 'check_freshness', side_effect=AssertionError) as compare,
                         self.assertRaises(error) as caught,
                     ):
@@ -174,8 +176,9 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                     if error is SystemExit:
                         self.assertEqual(caught.exception.code, 2)
                         write.assert_not_called()
+                        native_error.assert_not_called()
                     else:
-                        write.assert_called_once()
+                        native_error.assert_called_once_with(ANY, 'invalid arguments. Use --help for usage.')
                     self.assertEqual(stdout.getvalue(), '')
                     self.assertTrue(errors.closed)
                     close.assert_not_called()
