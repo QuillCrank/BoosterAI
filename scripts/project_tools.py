@@ -1295,6 +1295,12 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
         for index, option in enumerate(args):
             if option == '--':
                 break
+            if self._helper_registration and option.startswith('--'):
+                name, separator, value = option.partition('=')
+                if (separator and value and name not in self._option_string_actions
+                        and len(self._get_option_tuples(option)) > 1):
+                    # Keep argparse's ambiguity and help ordering with the value removed.
+                    args[index] = name + separator
             if option.startswith('-h') and not option.startswith('-h=') and option[2:].strip('h'):
                 args[index] = '-h=' + option[2:]
         try:

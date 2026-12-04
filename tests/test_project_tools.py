@@ -38,6 +38,11 @@ class RegisterHelperArgumentDiagnosticsTests(unittest.TestCase):
             (['--help=' + marker], help_value),
             (['-h' + marker], help_value),
             (['--=' + marker], ambiguous),
+            (['--s'], 'ambiguous option: --s could match --source, --source-scope'),
+            (['--s='], 'ambiguous option: --s= could match --source, --source-scope'),
+            (['--s=' + marker], 'ambiguous option: --s= could match --source, --source-scope'),
+            (['--sou=' + marker + ' could match --other=value\nsecond line'],
+             'ambiguous option: --sou= could match --source, --source-scope'),
         ):
             with (
                 self.subTest(extra=extra),
