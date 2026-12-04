@@ -129,6 +129,53 @@ class PlanTests(unittest.TestCase):
         p=plan();p['nodes'][0]['status']='report_ready'
         with self.assertRaises(ValueError):b.validate(p)
 
+    def test_selected_validate_help_value_refuses_before_plan_read(self):
+        marker = 'sample'
+        options = (f'-h{marker}', f'-hh{marker}', f'-h={marker}',
+                   f'--help={marker}', f'--he={marker}', '--help=')
+        for prefix in ([], ['--unknown-root-option']):
+            for option in options:
+                argv = ['booster.py', *prefix, 'validate', 'plan.json', option]
+                with (
+                    self.subTest(prefix=prefix, option=option),
+                    patch.object(sys, 'argv', argv),
+                    patch.object(b, '_read_plan_text') as read_plan,
+                    redirect_stdout(io.StringIO()) as stdout,
+                    redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    with self.assertRaises(SystemExit) as error:
+                        b.main()
+                    self.assertEqual(error.exception.code, 2)
+                    read_plan.assert_not_called()
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertTrue(stderr.getvalue().endswith(
+                        'validate: error: help option does not accept a value\n'))
+                    self.assertNotIn(marker, stderr.getvalue())
+
+    def test_selected_validate_extra_operands_refuse_before_plan_read(self):
+        marker = 'sample'
+        options = ([marker], [f'--unexpected={marker}'], ['--unexpected', marker])
+        cases = [(prefix, extra) for prefix in ([], ['--unknown-root-option'])
+                 for extra in options]
+        cases.append(([f'--unknown={marker}'], []))
+        for prefix, extra in cases:
+            argv = ['booster.py', *prefix, 'validate', 'plan.json', *extra]
+            with (
+                self.subTest(prefix=prefix, extra=extra),
+                patch.object(sys, 'argv', argv),
+                patch.object(b, '_read_plan_text') as read_plan,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    b.main()
+                self.assertEqual(error.exception.code, 2)
+                read_plan.assert_not_called()
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertTrue(stderr.getvalue().endswith(
+                    'validate: error: unrecognized arguments. Use --help for usage.\n'))
+                self.assertNotIn(marker, stderr.getvalue())
+
     def test_validate_cli_rejects_nonstandard_json_number_literals(self):
         plan_path = ROOT / 'virtual-plan.json'
         plan_prefix = json.dumps(plan())[:-1] + ', "metadata": '

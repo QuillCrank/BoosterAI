@@ -902,11 +902,27 @@ def runtime_check(language, observed_version=None, requested_version=None):
 
 
 class _BoosterSubcommandParser(argparse.ArgumentParser):
-    """Keep selected schema help diagnostics within the child parser."""
+    """Apply opt-in help diagnostics to the selected subcommand."""
 
     _fixed_schema_help = False
+    _fixed_validate_help = False
 
     def parse_known_args(self, args=None, namespace=None):
+        if self._fixed_validate_help:
+            args = list(sys.argv[1:] if args is None else args)
+            for option in args:
+                if option == '--':
+                    break
+                if option.startswith('-h'):
+                    has_value = option[2:].strip('h')
+                else:
+                    name, has_value, _ = option.partition('=')
+                    if name not in ('--h', '--he', '--hel', '--help'):
+                        continue
+                if has_value:
+                    self.error('help option does not accept a value')
+                break
+
         if self._fixed_schema_help:
             args = list(sys.argv[1:] if args is None else args)
             for index, option in enumerate(args):
@@ -930,7 +946,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True,
                                 parser_class=_BoosterSubcommandParser)
-    sub.add_parser('validate').add_argument('plan')
+    validate_parser = sub.add_parser('validate')
+    validate_parser._fixed_validate_help = True
+    validate_parser.add_argument('plan')
     runtime = sub.add_parser('runtime-check')
     runtime.add_argument('--language', choices=('python', 'dotnet'), required=True, action='append')
     runtime.add_argument('--observed-version', action='append')
@@ -968,7 +986,12 @@ def main():
             self_check_parser.exit()
         args.command = 'self-check'
     else:
-        args = parser.parse_args()
+        args, unknown = parser.parse_known_args()
+        if unknown:
+            selected = {'validate': validate_parser, 'runtime-check': runtime}.get(args.command)
+            if selected is not None:
+                selected.error('unrecognized arguments. Use --help for usage.')
+            parser.error(argparse._('unrecognized arguments: %s') % ' '.join(unknown))
     try:
         if args.command == 'runtime-check':
             requested_versions = args.requested_version or ()

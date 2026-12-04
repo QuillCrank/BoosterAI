@@ -42,6 +42,30 @@ class RuntimePolicyTests(unittest.TestCase):
                 patch.object(b.sys, 'stdout', io.StringIO()):
             self.assertEqual(b.main(), 0)
 
+    def test_selected_runtime_extra_operands_refuse_before_check(self):
+        marker = 'sample'
+        options = ([marker], [f'--unexpected={marker}'], ['--unexpected', marker])
+        cases = [(prefix, extra) for prefix in ([], ['--unknown-root-option'])
+                 for extra in options]
+        cases.append(([f'--unknown={marker}'], []))
+        for prefix, extra in cases:
+            argv = ['booster.py', *prefix, 'runtime-check', '--language=python', *extra]
+            with (
+                self.subTest(prefix=prefix, extra=extra),
+                patch.object(b.sys, 'argv', argv),
+                patch.object(b.sys, 'stdout', io.StringIO()) as stdout,
+                patch.object(b.sys, 'stderr', io.StringIO()) as stderr,
+                patch.object(b, 'runtime_check') as check,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    b.main()
+                self.assertEqual(error.exception.code, 2)
+                check.assert_not_called()
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertTrue(stderr.getvalue().endswith(
+                    'runtime-check: error: unrecognized arguments. Use --help for usage.\n'))
+                self.assertNotIn(marker, stderr.getvalue())
+
     def test_default_boundaries_and_reported_provenance(self):
         for language, version, valid in (
                 ('python', '3.11.9', False), ('python', '3.12', True),
