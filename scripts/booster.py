@@ -1027,6 +1027,14 @@ def main():
             languages = args.language
             if len(set(languages)) > 1:
                 runtime.error('conflicting --language values')
+            if sys.stdout is None:
+                diagnostic = sys.stderr
+                if diagnostic is not None:
+                    try:
+                        diagnostic.write('runtime-check output unavailable\n')
+                    except (OSError, ValueError):
+                        pass
+                return 1
             result = runtime_check(languages[0], observed_version, requested_version)
         elif args.command == 'schema-status':
             roots = args.root

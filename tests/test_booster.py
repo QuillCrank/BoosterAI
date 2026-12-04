@@ -23,6 +23,33 @@ spec.loader.exec_module(b)
 def plan():
     return {'revision':'r1','goal':'visible value','next':'a','nodes':[{'id':'a','owner':'one','depends_on':[], 'status':'planned','acceptance':'value is visible','target':'real-terminal','revision':'r1'}]}
 
+class RuntimeCheckMissingOutputTests(unittest.TestCase):
+    def test_missing_stdout_stops_before_runtime_check(self):
+        python = ['runtime-check', '--language', 'python']
+        cases = (python, [*python, '--observed-version=3.12.0', '--requested-version=3.12'])
+        diagnostic = 'runtime-check output unavailable\n'
+        for argv in cases:
+            for mode in ('available', 'absent', 'write_error'):
+                with self.subTest(argv=argv, stderr=mode), io.StringIO() as errors:
+                    stderr = None if mode == 'absent' else errors
+                    failure = OSError('controlled stderr failure') if mode == 'write_error' else None
+                    with (
+                        patch.object(sys, 'argv', ['booster.py', *argv]),
+                        redirect_stdout(None), redirect_stderr(stderr),
+                        patch.object(errors, 'write', wraps=errors.write, side_effect=failure) as write,
+                        patch.object(b, 'runtime_check', return_value={'valid': True}) as check,
+                    ):
+                        status = b.main()
+                    check.assert_not_called()
+                    self.assertEqual(status, 1)
+                    self.assertEqual(errors.getvalue(), diagnostic if mode == 'available' else '')
+                    self.assertFalse(errors.closed)
+                    if mode == 'absent':
+                        write.assert_not_called()
+                    else:
+                        write.assert_called_once_with(diagnostic)
+
+
 class CliProgramNameTests(unittest.TestCase):
     def test_cli_required_diagnostics_use_stable_program_name_when_embedded(self):
         cases = (
