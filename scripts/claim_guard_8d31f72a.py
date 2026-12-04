@@ -26,6 +26,8 @@ import unicodedata
 STRIPES = 256
 _GUARD_DIR = Path('_boosterAI') / 'claim-guards'
 _RESERVED = re.compile(r'^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$', re.I)
+_WINDOWS_EXTRA_DEVICE = re.compile(r'(?:CONIN\$|CONOUT\$|(?:COM|LPT)[\u00b9\u00b2\u00b3])',
+                                   re.ASCII | re.IGNORECASE)
 
 
 class ClaimBusyError(BlockingIOError):
@@ -130,6 +132,10 @@ def _file_key(base, relative):
                and not _RESERVED.fullmatch(part)
                and not any(ord(char) < 32 for char in part) for part in parts),
            'unsafe file identity')
+    if os.name == 'nt':
+        stems = (part.partition('.')[0].rstrip(' ') for part in parts)
+        _check(not any(_RESERVED.fullmatch(stem) or _WINDOWS_EXTRA_DEVICE.fullmatch(stem)
+                       for stem in stems), 'unsafe file identity')
     current = base
     missing = False
     for index, part in enumerate(parts):

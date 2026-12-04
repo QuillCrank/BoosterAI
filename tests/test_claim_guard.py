@@ -189,6 +189,18 @@ class ClaimGuardTests(unittest.TestCase):
                         self.fail('invalid Windows filename was accepted')
         self.assertFalse((self.project / '_boosterAI/claim-guards').exists())
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows filename rules')
+    def test_windows_device_names_are_rejected_before_path_lookup(self):
+        class NoFilesystem:
+            def __truediv__(self, _part):
+                raise AssertionError('device name reached path construction')
+
+        for path in ('CONIN$', 'conout$.txt', 'COM\u00b9.txt', 'lpt\u00b2',
+                     'existing/COM\u00b3/notes.txt', 'NUL .txt', 'missing/LPT1  .log'):
+            with self.subTest(path=path), self.assertRaisesRegex(
+                    guard.UnsafeClaimError, '^unsafe file identity$'):
+                guard._file_key(NoFilesystem(), path)
+
     def test_guard_hardlink_and_reparse_metadata_are_rejected(self):
         with guard.claim(self.project, 'guard-hardlink'):
             pass
