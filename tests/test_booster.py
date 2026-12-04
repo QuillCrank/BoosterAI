@@ -1301,6 +1301,38 @@ class SelfCheckRootCliTests(unittest.TestCase):
                 self.assertNotIn(marker, output)
 
 
+class WorkspaceInitRootCliTests(unittest.TestCase):
+    def test_selected_workspace_init_redacts_remaining_arguments(self):
+        operand = 'opaque-workspace-operand'
+        root = ['--root', 'selected-project']
+        cases = (
+            ([], [operand]),
+            ([], [f'--unexpected={operand}']),
+            ([], ['--', operand]),
+            ([f'--unexpected-root={operand}'], []),
+            (['--unexpected-root'], [operand]),
+            (['--unexpected-root'], [f'--unexpected={operand}']),
+        )
+        for prefix, remaining in cases:
+            with (
+                self.subTest(prefix=prefix, remaining=remaining),
+                patch.object(sys, 'argv', ['booster.py', *prefix, 'workspace-init', *root, *remaining]),
+                patch.object(b, 'workspace_init') as initialize,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    b.main()
+                initialize.assert_not_called()
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertTrue(stderr.getvalue().startswith('usage: booster.py workspace-init '))
+                self.assertTrue(stderr.getvalue().endswith(
+                    'booster.py workspace-init: error: unrecognized arguments. Use --help for usage.\n'
+                ))
+                self.assertNotIn(operand, stderr.getvalue())
+
+
 class SchemaStatusRootCliTests(unittest.TestCase):
     """Exercise schema-status argument selection without a workspace fixture."""
 

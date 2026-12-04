@@ -1005,6 +1005,7 @@ def main():
             selected = {
                 'validate': validate_parser, 'runtime-check': runtime, 'self-check': self_check_parser,
                 'schema-status': schema_status_parser,
+                'workspace-init': workspace,
             }.get(args.command)
             if selected is not None:
                 selected.error('unrecognized arguments. Use --help for usage.')
