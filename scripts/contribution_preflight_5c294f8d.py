@@ -192,7 +192,14 @@ def main(argv=None):
     parser.add_argument('--root', action='append')
     parser.add_argument('--review', action='append',
                         help='project-relative JSON file containing private input references')
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    # Let argparse reject attached short-help values in argument order.
+    for index, argument in enumerate(arguments):
+        if argument == '--':
+            break
+        if argument.startswith('-h') and argument[2:].strip('h'):
+            arguments[index] = '--help='
+    args = parser.parse_args(arguments)
     if len(args.root or ()) > 1 or len(args.review or ()) > 1:
         parser.error('path selectors must be unique')
     try:

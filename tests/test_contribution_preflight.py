@@ -20,6 +20,41 @@ preflight = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(preflight)
 
 
+class ContributionArgumentBoundaryTests(unittest.TestCase):
+    def test_attached_short_help_is_rejected_before_contribution_reads(self):
+        marker = 'sample-help-value'
+        cases = (
+            (['-h' + marker], 2),
+            (['-h=' + marker], 2),
+            (['-hh' + marker, '--help'], 2),
+            (['--root', 'absent-project', '--review', 'absent-review.json', '-h' + marker], 2),
+            (['--', '-h' + marker], 2),
+            (['--review', '-h' + marker], 2),
+            (['-hhh', '-h' + marker], 0),
+            (['--help', '-h' + marker], 0),
+            (['--hel', '-h' + marker], 0),
+        )
+        for argv, code in cases:
+            with (
+                self.subTest(argv=argv),
+                patch.object(preflight, 'project_root', side_effect=AssertionError) as root,
+                patch.object(preflight, 'ordinary_file', side_effect=AssertionError) as read,
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    preflight.main(argv)
+                self.assertEqual(stopped.exception.code, code)
+                root.assert_not_called()
+                read.assert_not_called()
+                if code == 0:
+                    self.assertIn('--review REVIEW', stdout.getvalue())
+                    self.assertEqual(stderr.getvalue(), '')
+                else:
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertEqual(stderr.getvalue(), 'invalid arguments; no contribution was evaluated\n')
+
+
 class ContributionOwnerScopeTests(unittest.TestCase):
     """Exercise the real offline gate against canonical and unrelated URL forms."""
 
