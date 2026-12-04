@@ -84,6 +84,40 @@ class CIHelpOutputTests(unittest.TestCase):
         suite.assert_not_called()
 
 
+class CIUnknownArgumentTests(unittest.TestCase):
+    def test_unknown_arguments_omit_values_before_launch_or_selection(self):
+        """Reject unknown options and operands without calling launch or selection."""
+        version = '%d.%d' % ci.sys.version_info[:2]
+        marker = 'controlled-private-value'
+        cases = (
+            ['--unexpected=' + marker],
+            [marker],
+            ['--execute', '--', marker],
+        )
+        for extra in cases:
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(extra=extra),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+                patch.object(ci.sys, 'argv', ['ci_suite', '--python', version, *extra]),
+                patch.object(ci, 'test_workspace', side_effect=AssertionError) as workspace_probe,
+                patch.object(ci, 'find_interpreter', side_effect=AssertionError) as find,
+                patch.object(ci, 'prepare_official_python_310', side_effect=AssertionError) as prepare,
+                patch.object(ci.subprocess, 'run', side_effect=AssertionError) as launch,
+                patch.object(ci, 'run_selected', side_effect=AssertionError) as select,
+            ):
+                with self.assertRaises(SystemExit) as result:
+                    ci.main()
+                self.assertEqual(result.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertEqual(stderr.getvalue().splitlines()[-1],
+                                 'ci_suite: error: unrecognized arguments')
+                self.assertNotIn(marker, stderr.getvalue())
+                for probe in (workspace_probe, find, prepare, launch, select):
+                    probe.assert_not_called()
+
+
 class CISelectionTests(unittest.TestCase):
     """Distinguish an empty selection, skipped outcomes and completed peers."""
 

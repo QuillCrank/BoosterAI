@@ -307,7 +307,9 @@ def main():
     parser = _CIArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True)
     parser.add_argument("--execute", action="store_true")
-    args = parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        parser.error("unrecognized arguments")
     try:
         if args.execute:
             actual = "%d.%d" % sys.version_info[:2]
