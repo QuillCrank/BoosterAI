@@ -15,6 +15,53 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('project_tools',ROOT/'scripts/project_tools.py')
 p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 
+
+class RegisterHelperArgumentDiagnosticsTests(unittest.TestCase):
+    def test_invalid_registration_arguments_hide_values_before_dispatch(self):
+        marker = 'private-registration-option'
+        required = ['--root', 'absent-project', '--name', 'sample-helper', '--version', '1.0.0',
+                    '--source', 'unused.py', '--evidence', 'unused.txt', '--target', 'Windows CLI']
+        invalid_scope = 'argument --source-scope: choose from workspace, project'
+        unknown = 'unrecognized arguments. Use --help for usage.'
+        review = '--function-docs-reviewed does not take a value'
+        help_value = '--help does not take a value'
+        ambiguous = ('ambiguous option: --= could match --help, --root, --name, --version, '
+                     '--source, --evidence, --target, --source-scope, --function-docs-reviewed')
+        for extra, diagnostic in (
+            (['--source-scope', marker], invalid_scope),
+            (['--source-scope=' + marker], invalid_scope),
+            (['--function-docs-reviewed=' + marker], review),
+            (['--function-docs-reviewed='], review),
+            (['--caller-note=' + marker], unknown),
+            ([marker], unknown),
+            (['--', marker], unknown),
+            (['--help=' + marker], help_value),
+            (['-h' + marker], help_value),
+            (['--=' + marker], ambiguous),
+        ):
+            with (
+                self.subTest(extra=extra),
+                patch.object(sys, 'argv', ['project_tools.py', 'register-helper', *required, *extra]),
+                patch.object(p, 'register_helper', side_effect=AssertionError) as register,
+                patch.object(p, 'workspace', side_effect=AssertionError) as workspace_access,
+                patch.object(p, 'repository_root', side_effect=AssertionError) as root_access,
+                patch.object(p, 'safe', side_effect=AssertionError) as safe_path,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                p.main()
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertNotIn(marker, stderr.getvalue())
+            self.assertTrue(stderr.getvalue().endswith(
+                f'project_tools.py register-helper: error: {diagnostic}\n'), stderr.getvalue())
+            register.assert_not_called()
+            workspace_access.assert_not_called()
+            root_access.assert_not_called()
+            safe_path.assert_not_called()
+
+
 class ProjectIndexReadBudgetTests(unittest.TestCase):
     def test_growth_bounds_source_and_index_reads(self):
         root = workspace(self)

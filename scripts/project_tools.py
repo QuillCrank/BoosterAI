@@ -1278,6 +1278,7 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
     """Keep guarded diagnostics in the selected parser."""
 
     _index_search = False
+    _helper_registration = False
     _mask_empty_option = False
 
     def parse_known_args(self, args=None, namespace=None):
@@ -1288,7 +1289,7 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
                     break
                 if option.startswith('--='):
                     args[index] = '--='
-        if not self._index_search:
+        if not (self._index_search or self._helper_registration):
             return super().parse_known_args(args, namespace)
         args = list(sys.argv[1:] if args is None else args)
         for index, option in enumerate(args):
@@ -1299,6 +1300,8 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
         try:
             return super().parse_known_args(args, namespace)
         except argparse.ArgumentError as error:
+            if self._helper_registration and error.argument_name == '--function-docs-reviewed':
+                self.error('--function-docs-reviewed does not take a value')
             self.error('--help does not take a value'
                        if error.argument_name == '-h/--help' else str(error))
 
@@ -1310,12 +1313,26 @@ def _project_index_kind(value):
     return value
 
 
+def _register_source_scope(value):
+    """Convert an invalid helper source scope to a value-free diagnostic."""
+    if value not in ('workspace', 'project'):
+        raise argparse.ArgumentTypeError('choose from workspace, project')
+    return value
+
+
 def main():
     parser=argparse.ArgumentParser(prog='project_tools.py', description=__doc__)
     sub=parser.add_subparsers(dest='command', required=True,
                              parser_class=_ProjectToolsSubcommandParser)
     log=sub.add_parser('log');log.add_argument('--root',required=True);log.add_argument('--summary',required=True);log.add_argument('--status',choices=['work','verified','blocked'],default='work');log.add_argument('--evidence')
-    register=sub.add_parser('register-helper');register.add_argument('--root',required=True);register.add_argument('--name',required=True);register.add_argument('--version',required=True);register.add_argument('--source',required=True);register.add_argument('--evidence',required=True);register.add_argument('--target',required=True);register.add_argument('--source-scope',choices=['workspace','project'],default='workspace');register.add_argument('--function-docs-reviewed',action='store_true')
+    register = sub.add_parser('register-helper', exit_on_error=False)
+    register._helper_registration = True
+    register._mask_empty_option = True
+    for option in ('--root', '--name', '--version', '--source', '--evidence', '--target'):
+        register.add_argument(option, required=True)
+    register.add_argument('--source-scope', choices=['workspace', 'project'],
+                          type=_register_source_scope, default='workspace')
+    register.add_argument('--function-docs-reviewed', action='store_true')
     check = sub.add_parser('check-helper')
     check._mask_empty_option = True
     check.add_argument('--root', required=True, action='append')
@@ -1338,6 +1355,8 @@ def main():
     purge=sub.add_parser('purge-logs');purge.add_argument('--root',required=True);purge.add_argument('--plan',required=True);purge.add_argument('--approval')
     args, unknown = parser.parse_known_args()
     if unknown:
+        if args.command == 'register-helper':
+            register.error('unrecognized arguments. Use --help for usage.')
         if args.command == 'search-project-index':
             local_search.error('unrecognized arguments. Use --help for usage.')
         parser.error(argparse._('unrecognized arguments: %s') % ' '.join(unknown))
