@@ -12,6 +12,7 @@ import sys
 TARGET = 'https://github.com/QuillCrank/BoosterAI'
 OWNER_ALIASES = ('quillcrank',)
 BRANCH = 'main'
+MAX_REVIEW_BYTES = 65_536
 REQUIRED = ('contributor', 'source_url', 'consent_reference', 'consent_scope',
             'license', 'rights_review', 'privacy_review', 'security_review',
             'test_evidence')
@@ -80,6 +81,35 @@ def ordinary_file(root, relative):
     if not stat.S_ISREG(info.st_mode) or not path.resolve().is_relative_to(root):
         raise ValueError('invalid_path')
     return path
+
+
+def _read_review_bytes(path):
+    """Read a complete review within the verified opening size plus one byte."""
+    selected_size = path.stat().st_size
+    if selected_size > MAX_REVIEW_BYTES:
+        raise ValueError('review_unavailable_or_too_large')
+    with path.open('rb', buffering=0) as stream:
+        descriptor = stream.fileno()
+        opened_size = os.fstat(descriptor).st_size
+        if opened_size > MAX_REVIEW_BYTES:
+            raise ValueError('review_unavailable_or_too_large')
+        if opened_size != selected_size:
+            raise ValueError('review changed while reading')
+        read_limit = opened_size + 1
+        raw = bytearray()
+        while len(raw) < read_limit:
+            chunk = stream.read(read_limit - len(raw))
+            if not chunk:
+                break
+            raw.extend(chunk)
+        if len(raw) > MAX_REVIEW_BYTES:
+            raise ValueError('review_unavailable_or_too_large')
+        closing_size = os.fstat(descriptor).st_size
+        if closing_size > MAX_REVIEW_BYTES:
+            raise ValueError('review_unavailable_or_too_large')
+        if len(raw) != opened_size or closing_size != opened_size:
+            raise ValueError('review changed while reading')
+    return raw
 
 
 def specific_source_url(value):
@@ -229,13 +259,9 @@ def main(argv=None):
         review = {}
         if args.review:
             path = ordinary_file(root, args.review[0])
-            limit = 65536
-            if path is None or path.stat().st_size > limit:
+            if path is None:
                 raise ValueError('review_unavailable_or_too_large')
-            with path.open('rb') as stream:
-                raw = stream.read(limit + 1)
-            if len(raw) > limit:
-                raise ValueError('review_unavailable_or_too_large')
+            raw = _read_review_bytes(path)
             review = json.loads(raw.decode('utf-8-sig'),
                                 object_pairs_hook=unique_review_object,
                                 parse_constant=reject_review_constant)
