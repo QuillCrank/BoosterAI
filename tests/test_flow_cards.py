@@ -566,6 +566,28 @@ class FlowCardsOutputTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 1)
                 self.assertEqual(errors.splitlines(), [b"flow card output unavailable"])
 
+    def test_direct_script_reports_absent_stdin_without_decoding(self):
+        script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
+        for mode in ("drafts", "audit", "preview", "bind"):
+            with self.subTest(mode=mode):
+                spec = importlib.util.spec_from_file_location("__main__", script)
+                module = importlib.util.module_from_spec(spec)
+                with (
+                    patch.object(sys, "argv", [script, mode]),
+                    patch.object(sys, "stdin", None),
+                    patch.object(sys, "stdout", io.StringIO()) as output,
+                    patch.object(sys, "stderr", io.StringIO()) as errors,
+                    patch.object(json, "loads", side_effect=AssertionError) as decode,
+                    self.assertRaises(SystemExit) as stopped,
+                ):
+                    spec.loader.exec_module(module)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertEqual(output.getvalue(), '{"valid": false, "error": "unable to read stdin"}\n')
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(output.closed)
+                decode.assert_not_called()
+
+
     def test_absent_result_stdout_only_fails_for_direct_script(self):
         script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
         cases = (("drafts", SYNTHETIC_DOCUMENT.encode("utf-8"), 0), ("audit", b"{}", 2))

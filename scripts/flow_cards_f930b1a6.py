@@ -280,8 +280,11 @@ def main(argv=None, *, _owned_stdout=None, _standalone=False):
     parser.add_argument("mode", choices=("drafts", "audit", "preview", "bind"))
     args = parser.parse_args(argv)
     try:
+        source = sys.stdin
+        if _standalone and source is None:
+            raise ValueError("unable to read stdin")
         try:
-            raw_bytes = sys.stdin.buffer.read(_MAX_STDIN + 1)
+            raw_bytes = source.buffer.read(_MAX_STDIN + 1)
         except OSError:
             raise ValueError("unable to read stdin") from None
         _require(len(raw_bytes) <= _MAX_STDIN, "input too large")
