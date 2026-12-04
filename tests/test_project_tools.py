@@ -67,6 +67,50 @@ class RegisterHelperArgumentDiagnosticsTests(unittest.TestCase):
             safe_path.assert_not_called()
 
 
+class PurgeLogsArgumentDiagnosticsTests(unittest.TestCase):
+    def parse(self, *arguments):
+        """Capture parser exits and fail on any workspace or retention call."""
+        with (
+            patch.object(sys, 'argv', ['project_tools.py', 'purge-logs', *arguments]),
+            patch.object(p, 'workspace', side_effect=AssertionError) as workspace_access,
+            patch.object(p, 'safe', side_effect=AssertionError) as safe_path,
+            patch.object(p, 'plan_logs', side_effect=AssertionError) as plan,
+            patch.object(p, 'purge_logs', side_effect=AssertionError) as purge,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            p.main()
+        workspace_access.assert_not_called()
+        safe_path.assert_not_called()
+        plan.assert_not_called()
+        purge.assert_not_called()
+        return stopped.exception.code, stdout.getvalue(), stderr.getvalue()
+
+    def test_attached_help_values_are_rejected_without_echo(self):
+        marker = 'sample-attached-help-value'
+        diagnostic = 'project_tools.py purge-logs: error: --help does not take a value'
+        for option in ('--help=', '-h=', '-h', '-hh'):
+            with self.subTest(option=option):
+                code, stdout, stderr = self.parse(option + marker)
+                self.assertEqual((code, stdout), (2, ''))
+                self.assertEqual(stderr.splitlines()[-1:], [diagnostic])
+                self.assertEqual(stderr.count(diagnostic), 1)
+                self.assertNotIn(marker, stderr)
+
+    def test_ordinary_help_precedence_and_missing_plan_are_preserved(self):
+        help_result = self.parse('--help')
+        self.assertEqual((help_result[0], help_result[2]), (0, ''))
+        self.assertIn('--plan PLAN', help_result[1])
+        self.assertEqual(self.parse('-hh'), help_result)
+        self.assertEqual(self.parse('--help', '-hignored'), help_result)
+        code, stdout, stderr = self.parse('--root', 'unused-root')
+        self.assertEqual((code, stdout), (2, ''))
+        self.assertTrue(stderr.endswith('the following arguments are required: --plan\n'))
+        self.assertEqual(self.parse('--root=-hvalue'), (code, stdout, stderr))
+        self.assertEqual(self.parse('--root', 'unused-root', '--', '-hvalue'), (code, stdout, stderr))
+
+
 class ProjectIndexReadBudgetTests(unittest.TestCase):
     def test_growth_bounds_source_and_index_reads(self):
         root = workspace(self)
