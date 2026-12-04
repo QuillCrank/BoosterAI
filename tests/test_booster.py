@@ -24,6 +24,106 @@ spec.loader.exec_module(b)
 def plan():
     return {'revision':'r1','goal':'visible value','next':'a','nodes':[{'id':'a','owner':'one','depends_on':[], 'status':'planned','acceptance':'value is visible','target':'real-terminal','revision':'r1'}]}
 
+class GcPlanArgumentDiagnosticsTests(unittest.TestCase):
+    selectors = ('--root=unused-root', '--manifest=manifest.json', '--owner=sample-owner')
+
+    def parse(self, *arguments):
+        """Capture parser exits and fail if the collector is called."""
+        with (
+            patch.object(sys, 'argv', ['booster.py', *arguments]),
+            patch.object(b, 'collect', side_effect=AssertionError) as collect,
+            redirect_stdout(io.StringIO()) as output,
+            redirect_stderr(io.StringIO()) as errors,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            b.main()
+        collect.assert_not_called()
+        return stopped.exception.code, output.getvalue(), errors.getvalue()
+
+    def test_attached_help_and_extra_arguments_do_not_echo_values(self):
+        marker = 'synthetic-gc-argument'
+        help_error = 'help options do not take a value'
+        extra_error = 'unrecognized arguments. Use --help for usage.'
+        for prefix in ((), ('--unused-root-option',)):
+            for option in ('--help=', '--hel=', '-h=', '-h', '-hh'):
+                with self.subTest(prefix=prefix, option=option):
+                    result = self.parse(*prefix, 'gc-plan', option + marker)
+                    self.assert_refusal(result, help_error, marker)
+        for options in (('--unknown=' + marker,), (marker,), ('--', marker)):
+            with self.subTest(options=options):
+                self.assert_refusal(self.parse('gc-plan', *self.selectors, *options),
+                                    extra_error, marker)
+        self.assert_refusal(self.parse('--unknown=' + marker, 'gc-plan', *self.selectors),
+                            extra_error, marker)
+
+    def test_empty_long_option_masks_attached_values_before_ambiguity(self):
+        marker = 'synthetic-empty-option-value'
+        expected = self.parse('gc-plan', '--=')
+        self.assert_refusal(expected,
+                            'ambiguous option: --= could match --help, --root, --manifest, --owner',
+                            marker)
+        for prefix, suffix in (((), ()), (('--unused-root-option',), ()), ((), ('--help',))):
+            with self.subTest(prefix=prefix, suffix=suffix):
+                self.assertEqual(self.parse(*prefix, 'gc-plan', '--=' + marker, *suffix), expected)
+        earlier_help = self.parse('gc-plan', '--help', '--=')
+        self.assertEqual(self.parse('gc-plan', '--help', '--=' + marker), earlier_help)
+
+    def test_repeated_and_blank_selectors_are_rejected_before_dispatch(self):
+        for position, option in ((1, '--manifest'), (2, '--owner')):
+            for duplicate in (self.selectors[position], option + '=other-value'):
+                with self.subTest(duplicate=duplicate):
+                    self.assert_refusal(self.parse('gc-plan', *self.selectors, duplicate),
+                                        f'{option} may be supplied only once', 'other-value')
+            for blank in ('', '  \t '):
+                arguments = list(self.selectors)
+                arguments[position] = option + '=' + blank
+                with self.subTest(option=option, blank=blank):
+                    self.assert_refusal(self.parse('gc-plan', *arguments),
+                                        f'{option} requires a nonempty value', 'sample-owner')
+
+    def assert_refusal(self, result, message, marker):
+        """Require one fixed selected error with no input echoed."""
+        code, output, errors = result
+        diagnostic = f'booster.py gc-plan: error: {message}'
+        self.assertEqual((code, output), (2, ''))
+        self.assertEqual(errors.splitlines()[-1:], [diagnostic])
+        self.assertEqual(errors.count(diagnostic), 1)
+        self.assertNotIn(marker, errors)
+
+    def test_earlier_help_and_delimiter_keep_parser_ordering(self):
+        expected = self.parse('gc-plan', '--help')
+        self.assertEqual((expected[0], expected[2]), (0, ''))
+        self.assertIn('--manifest', expected[1])
+        for arguments in (('-hh',), ('--hel',), ('-hhh', '-hignored'), ('--help', '--help=ignored')):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.parse('gc-plan', *arguments), expected)
+        self.assertEqual(self.parse('gc-plan', '--', '-hignored'), self.parse('gc-plan'))
+
+    def test_valid_selectors_reach_only_the_mock_dry_dispatch(self):
+        report = {'eligible': [], 'skipped': [], 'moved': []}
+        cases = (
+            (self.selectors, ('unused-root', 'manifest.json', 'sample-owner')),
+            (('--root=-h-root', '--manifest=-h.json', '--owner=--help'),
+             ('-h-root', '-h.json', '--help')),
+            (('--roo=unused-root', '--man=manifest.json', '--ow=sample-owner'),
+             ('unused-root', 'manifest.json', 'sample-owner')),
+            (('--root=--=root', '--manifest=--=manifest.json', '--owner=--=owner'),
+             ('--=root', '--=manifest.json', '--=owner')),
+        )
+        for arguments, values in cases:
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(sys, 'argv', ['booster.py', 'gc-plan', *arguments]),
+                patch.object(b, 'collect', return_value=report) as collect,
+                redirect_stdout(io.StringIO()) as output,
+                redirect_stderr(io.StringIO()) as errors,
+            ):
+                self.assertEqual(b.main(), 0)
+            collect.assert_called_once_with(*values, False)
+            self.assertEqual(output.getvalue(), json.dumps(report, indent=2) + '\n')
+            self.assertEqual(errors.getvalue(), '')
+
+
 class RuntimeCheckJsonDeliveryTests(unittest.TestCase):
     def test_borrowed_runtime_output_is_checked_on_both_json_paths(self):
         argv = ['booster.py', 'runtime-check', '--language', 'python']

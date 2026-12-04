@@ -940,6 +940,7 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
     """Apply opt-in help diagnostics to the selected subcommand."""
 
     _fixed_help_diagnostics = False
+    _fixed_gc_plan_help = False
     _fixed_validate_help = False
     _fixed_later_self_check = False
 
@@ -959,12 +960,14 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
                     self.error('help option does not accept a value')
                 break
 
-        if self._fixed_help_diagnostics:
+        if self._fixed_help_diagnostics or self._fixed_gc_plan_help:
             args = list(sys.argv[1:] if args is None else args)
             for index, option in enumerate(args):
                 if option == '--':
                     break
-                if option.startswith('-h') and option[2:].strip('h'):
+                if self._fixed_gc_plan_help and option.startswith('--='):
+                    args[index] = '--='
+                elif option.startswith('-h') and option[2:].strip('h'):
                     args[index] = '--help=' + option[2:].removeprefix('=')
         if self._fixed_later_self_check:
             args = list(sys.argv[1:] if args is None else args)
@@ -980,6 +983,9 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
             if self._fixed_later_self_check:
                 self.error('argument --root: expected one argument' if error.argument_name == '--root'
                            else 'invalid arguments. Use --help for usage.')
+            if self._fixed_gc_plan_help:
+                self.error('help options do not take a value'
+                           if error.argument_name == '-h/--help' else str(error))
             if not self._fixed_help_diagnostics:
                 raise
             self.error(
@@ -1021,11 +1027,13 @@ def main(*, _owns_stdout=False):
     self_check_parser.add_argument('-h', '--help', action='store_true',
                                    help='show this help message and exit')
     self_check_parser.add_argument('--root', action='append')
-    for command in ('gc-plan', 'gc-apply'):
-        child = sub.add_parser(command)
+    gc_plan = sub.add_parser('gc-plan', exit_on_error=False)
+    gc_plan._fixed_gc_plan_help = True
+    gc_apply = sub.add_parser('gc-apply')
+    for child, action in ((gc_plan, 'append'), (gc_apply, 'store')):
         child.add_argument('--root', required=True)
-        child.add_argument('--manifest', required=True, help='root-relative JSON path')
-        child.add_argument('--owner', required=True)
+        child.add_argument('--manifest', required=True, action=action, help='root-relative JSON path')
+        child.add_argument('--owner', required=True, action=action)
     if direct_self_check:
         try:
             args, unknown = self_check_parser.parse_known_args(sys.argv[2:])
@@ -1044,7 +1052,7 @@ def main(*, _owns_stdout=False):
                 'validate': validate_parser, 'runtime-check': runtime, 'self-check': self_check_parser,
                 'schema-status': schema_status_parser,
                 'partials-init': partials,
-                'workspace-init': workspace,
+                'workspace-init': workspace, 'gc-plan': gc_plan,
             }.get(args.command)
             if selected is not None:
                 selected.error('unrecognized arguments. Use --help for usage.')
@@ -1101,7 +1109,15 @@ def main(*, _owns_stdout=False):
                 raise ValueError('plan JSON nesting is too deep') from None
             result = validate(plan)
         else:
-            result = collect(args.root, args.manifest, args.owner, args.command == 'gc-apply')
+            manifest, owner = args.manifest, args.owner
+            if args.command == 'gc-plan':
+                for option, values in (('--manifest', manifest), ('--owner', owner)):
+                    if len(values) != 1:
+                        gc_plan.error(f'{option} may be supplied only once')
+                    if not values[0].strip():
+                        gc_plan.error(f'{option} requires a nonempty value')
+                manifest, owner = manifest[0], owner[0]
+            result = collect(args.root, manifest, owner, args.command == 'gc-apply')
         if args.command == 'runtime-check':
             return _write_runtime_report(result, 0 if result['valid'] else 1,
                                          owns_stdout=_owns_stdout, indent=2)
