@@ -149,7 +149,11 @@ def validate(plan):
             require(e.get('kind') == 'real' and e.get('result') == 'pass', 'real pass evidence required')
             require(e.get('revision') == node['revision'] and e.get('target') == node['target'], 'stale evidence')
             require(isinstance(e.get('reference'), str) and e['reference'].strip(), 'evidence reference required')
-            require(instant(e['observed_at']) <= dt.datetime.now(dt.timezone.utc), 'future evidence')
+            observed_at = e['observed_at']
+            if isinstance(observed_at, str):
+                require(not any(unicodedata.category(char) == 'Cc' for char in observed_at),
+                        'evidence observed_at contains control characters')
+            require(instant(observed_at) <= dt.datetime.now(dt.timezone.utc), 'future evidence')
     require(len(active) <= 1, 'multiple critical-path executors')
     require('next' in plan, 'next required')
     require(plan['next'] in ready if ready else plan['next'] is None, 'next must be ready or null when blocked/complete')

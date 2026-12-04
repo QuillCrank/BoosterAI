@@ -66,6 +66,40 @@ class PlanTests(unittest.TestCase):
         for field,value in [('kind','mock'),('revision','old'),('target','different')]:
             bad=copy.deepcopy(p); bad['nodes'][0]['evidence'][field]=value
             with self.assertRaises(ValueError): b.validate(bad)
+    def test_verified_evidence_timestamp_rejects_control_characters(self):
+        example = plan()
+        first = example['nodes'][0]
+        example['nodes'].append(dict(first, id='b', depends_on=['a']))
+        example['next'] = 'b'
+        evidence = {
+            'kind': 'real', 'result': 'pass', 'revision': 'r1',
+            'target': 'real-terminal', 'reference': 'run.log',
+        }
+        first.update(status='verified', evidence=evidence)
+
+        valid = {'valid': True, 'ready': ['b'], 'evidence_authenticated': False}
+        for observed_at in ('2020-01-01T00:00:00Z', '2020-01-01 03:00:00+03:00'):
+            with self.subTest(observed_at=observed_at):
+                evidence['observed_at'] = observed_at
+                self.assertEqual(b.validate(example), valid)
+
+        invalid = (
+            ('2020-01-01\x1f00:00:00+00:00', 'evidence observed_at contains control characters'),
+            ('2020-01-01\x8500:00:00+00:00', 'evidence observed_at contains control characters'),
+            (None, 'timestamp must be string'),
+            ('9999-01-01T00:00:00Z', 'future evidence'),
+        )
+        for observed_at, diagnostic in invalid:
+            with self.subTest(observed_at=observed_at):
+                evidence['observed_at'] = observed_at
+                with self.assertRaisesRegex(ValueError, '^' + diagnostic + '$'):
+                    b.validate(example)
+
+        del evidence['observed_at']
+        with self.assertRaises(KeyError) as missing:
+            b.validate(example)
+        self.assertEqual(missing.exception.args, ('observed_at',))
+
     def test_blank_dependency_id_has_a_specific_diagnostic(self):
         """Distinguish blank dependency entries and preserve traversal order."""
         cases = (
