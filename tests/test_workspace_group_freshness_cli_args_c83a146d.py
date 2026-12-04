@@ -263,6 +263,29 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                     call(base, path), call(base, FRESHNESS.PROJECT_INDEX_PATH),
                 ])
 
+    def test_interrupted_comparison_reports_no_result(self):
+        root = 'synthetic-root'
+        path = '_boosterAI/experience/observation.txt'
+        diagnostic = json.dumps({'status': 'ERROR', 'error': 'comparison_interrupted'}) + '\n'
+        closed = io.StringIO()
+        closed.close()
+        with io.StringIO() as available:
+            for mode, stream in (('absent', None), ('closed', closed), ('available', available)):
+                with (
+                    self.subTest(stderr=mode),
+                    patch.object(FRESHNESS, 'check_freshness',
+                                 side_effect=KeyboardInterrupt('synthetic-interruption')) as compare,
+                    redirect_stdout(io.StringIO()) as stdout,
+                    redirect_stderr(stream),
+                ):
+                    code = FRESHNESS.main(['--root', root, '--path', path, '--require-current'])
+                compare.assert_called_once_with(root, path)
+                self.assertEqual(code, 130)
+                self.assertEqual(stdout.getvalue(), '')
+            self.assertFalse(available.closed)
+            self.assertEqual(available.getvalue(), diagnostic)
+        self.assertTrue(closed.closed)
+
     def test_require_current_preserves_incomplete_comparison_errors(self):
         marker = 'synthetic-source-detail'
         for error, code in ((FRESHNESS.FreshnessError('path_not_indexed'), 'path_not_indexed'),

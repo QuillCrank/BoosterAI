@@ -138,7 +138,10 @@ class _FreshnessArgumentParser(argparse.ArgumentParser):
 
 def main(argv=None):
     """Report the comparison with an optional exit gate for stale entries."""
-    parser = _FreshnessArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = _FreshnessArgumentParser(
+        description=__doc__, allow_abbrev=False,
+        epilog='Exit code 130 for an interrupted comparison.',
+    )
     parser.add_argument('--root', action='append', required=True, help='authorized project root')
     parser.add_argument('--path', action='append', required=True,
                         help='exact indexed path authorized for reading (repeat to compare several)')
@@ -149,6 +152,14 @@ def main(argv=None):
         parser.error('exactly one nonempty project root is required')
     try:
         result = check_freshness(args.root[0], *args.path)
+    except KeyboardInterrupt:
+        diagnostic = sys.stderr
+        if diagnostic is not None and diagnostic is not sys.stdout and not getattr(diagnostic, 'closed', False):
+            try:
+                diagnostic.write(json.dumps({'status': 'ERROR', 'error': 'comparison_interrupted'}) + '\n')
+            except (OSError, ValueError):
+                pass
+        return 130
     except FreshnessError as error:
         result = {'status': 'ERROR', 'error': str(error)}
     except PermissionError:
