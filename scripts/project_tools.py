@@ -1328,6 +1328,7 @@ def _register_source_scope(value):
 
 
 def main():
+    arguments = sys.argv[1:]
     parser=argparse.ArgumentParser(prog='project_tools.py', description=__doc__)
     sub=parser.add_subparsers(dest='command', required=True,
                              parser_class=_ProjectToolsSubcommandParser)
@@ -1364,7 +1365,24 @@ def main():
     purge.add_argument('--root', required=True)
     purge.add_argument('--plan', required=True)
     purge.add_argument('--approval')
-    args, unknown = parser.parse_known_args()
+    for argument in arguments:
+        if argument == '--':
+            break
+        option, separator, _ = argument.partition('=')
+        if option == '--':
+            parser.error('--help does not take a value')
+        if parser._parse_optional(argument) is None:
+            break
+        if option.startswith('--') and '--help'.startswith(option):
+            if separator:
+                parser.error('--help does not take a value')
+            break
+        if argument.startswith('-h'):
+            if argument[2:].strip('h'):
+                parser.error('--help does not take a value')
+            break
+
+    args, unknown = parser.parse_known_args(arguments)
     if unknown:
         if args.command == 'register-helper':
             register.error('unrecognized arguments. Use --help for usage.')

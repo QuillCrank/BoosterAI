@@ -16,6 +16,61 @@ spec=importlib.util.spec_from_file_location('project_tools',ROOT/'scripts/projec
 p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
 
 
+class ProjectToolsRootHelpTests(unittest.TestCase):
+    """Check the root help before any subcommand can read project data."""
+
+    def invoke(self, arguments):
+        """Run the root CLI and return its exit code and captured output."""
+        output = StringIO()
+        errors = StringIO()
+        with (
+            patch.object(sys, 'argv', ['project_tools.py', *arguments]),
+            patch.object(p, 'repository_root', side_effect=AssertionError) as repository,
+            patch.object(p, 'workspace', side_effect=AssertionError) as workspace_access,
+            patch.object(p, 'safe', side_effect=AssertionError) as safe_path,
+            patch.object(p, 'register_helper', side_effect=AssertionError) as register,
+            patch.object(p, 'log_event', side_effect=AssertionError) as log,
+            patch.object(p, 'plan_logs', side_effect=AssertionError) as retention,
+            patch.object(p, 'purge_logs', side_effect=AssertionError) as purge,
+            redirect_stdout(output),
+            redirect_stderr(errors),
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            p.main()
+        for guard in (repository, workspace_access, safe_path, register, log, retention, purge):
+            guard.assert_not_called()
+        return stopped.exception.code, output.getvalue(), errors.getvalue()
+
+    def test_root_rejects_attached_help_values_without_echoing_them(self):
+        for option in ('-hsynthetic-value', '-h=synthetic-value', '-hhsynthetic-value',
+                       '--help=synthetic-value', '--hel=synthetic-value', '--=synthetic-value'):
+            for later in ([], ['--help']):
+                with self.subTest(option=option, later=later):
+                    code, output, errors = self.invoke([option, *later])
+                    self.assertEqual(code, 2)
+                    self.assertEqual(output, '')
+                    self.assertTrue(errors.endswith('error: --help does not take a value\n'))
+                    self.assertNotIn('synthetic-value', errors)
+
+    def test_root_positional_errors_take_precedence_over_later_invalid_help(self):
+        for operand in ('-', '-1', '--hel '):
+            with self.subTest(operand=operand):
+                expected = self.invoke([operand])
+                self.assertEqual(expected[0:2], (2, ''))
+                self.assertIn('invalid choice:', expected[2])
+                self.assertEqual(self.invoke([operand, '-hsynthetic-value']), expected)
+
+    def test_root_help_keeps_group_and_prefix_precedence(self):
+        expected = self.invoke(['--help'])
+        self.assertEqual(expected[0], 0)
+        self.assertNotEqual(expected[1], '')
+        self.assertEqual(expected[2], '')
+        for option in ('-h', '-hh', '-hhh', '--h', '--he', '--hel', '--help'):
+            for later in ([], ['-hsynthetic-value']):
+                with self.subTest(option=option, later=later):
+                    self.assertEqual(self.invoke([option, *later]), expected)
+
+
 class RegisterHelperArgumentDiagnosticsTests(unittest.TestCase):
     def test_invalid_registration_arguments_hide_values_before_dispatch(self):
         marker = 'private-registration-option'
