@@ -306,6 +306,23 @@ class ContinuityPlanTests(unittest.TestCase):
         _, order = continuity._normal_plan(plan)
         self.assertEqual(order, ["a", "b"])
 
+    def test_normalized_declarations_keep_distinct_physical_file_observations(self):
+        """Keep ordered NFC-equivalent names separate when both files exist."""
+        first_path, second_path = "caf\u00e9.txt", "cafe\u0301.txt"
+        self.write(first_path, b"first")
+        if (self.project / second_path).exists():
+            self.skipTest("filesystem resolves both spellings to the same file")
+        self.write(second_path, b"second")
+        a = node("a", output=first_path, content=b"first")
+        b = node("b", inputs=(second_path,), dependencies=("a",))
+        plan = {"nodes": [a, b]}
+        result = continuity.evaluate(self.project, plan, observed=("a",))
+        self.assertEqual(result["nodes"]["a"]["state"], "TARGET_MATCHED")
+        self.assertEqual(result["nodes"]["b"]["missing_inputs"], [])
+        self.assertEqual(result["ready"], ["b"])
+        self.assertFalse(result["execution_authorized"])
+        self.assertFalse(result["product_acceptance_verified"])
+
     def test_late_input_changes_abort_before_returning_evidence(self):
         """Recheck an earlier file after a later slice's verified read."""
         plan = {"nodes": [node("a", inputs=("input.txt",)), node("b", dependencies=("a",))]}

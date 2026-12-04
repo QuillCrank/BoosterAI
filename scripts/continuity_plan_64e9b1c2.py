@@ -418,7 +418,7 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
                 "evidence": {item: dict(record) for item, record in previous.items()},
                 "limitations": limitations}
     base = _root(root)
-    results, evidence, fingerprints, seen_files = {}, {}, {}, {}
+    results, evidence, fingerprints, seen_identities = {}, {}, {}, {}
     observations = {}
     for item in order:
         node = nodes[item]
@@ -433,16 +433,17 @@ def evaluate(root, plan, previous=None, observed=(), *, stopped=False, denied=()
         def capture(path):
             """Read a project-relative file and track its observation within this call.
 
-            Keep the public canonical-path digest check and bind each literal
-            path to its opened descriptor metadata for the closing check.
+            Compare digests for the same opened file and retain each literal
+            path's full descriptor metadata for the closing check.
             """
             observation = _read_observation(base, path)
-            value, _ = observation
-            key = _file_key(path)
-            _require(seen_files.get(key, value) == value
+            value, opened_state = observation
+            file_identity = opened_state[:2] if opened_state is not None and opened_state[1] else None
+            _require(seen_identities.get(file_identity, value) == value
                      and observations.get(path, observation) == observation,
                      "file changed between slice reads: " + path)
-            seen_files[key] = value
+            if file_identity is not None:
+                seen_identities[file_identity] = value
             observations[path] = observation
             return value
         inputs = {path: capture(path) for path in node["inputs"]}
