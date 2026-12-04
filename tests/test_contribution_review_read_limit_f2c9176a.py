@@ -212,6 +212,33 @@ class ContributionReviewReadLimitTest(unittest.TestCase):
                 for guard in (metadata, stat, resolve, open_path, read, evaluate):
                     guard.assert_not_called()
 
+    def test_windows_drive_less_rooted_review_stops_before_path_join(self):
+        """Refuse drive-less rooted review names without touching a target."""
+        for spelling in (r'\neutral\review.json', '/neutral/review.json'):
+            root = MagicMock(spec=Path)
+            root.__truediv__.side_effect = AssertionError('unexpected project path join')
+            with (
+                self.subTest(spelling=spelling),
+                patch.object(preflight, 'Path', PureWindowsPath),
+                patch.object(preflight, 'project_root', return_value=root),
+                patch.object(Path, 'lstat', side_effect=AssertionError) as metadata,
+                patch.object(Path, 'stat', side_effect=AssertionError) as stat,
+                patch.object(Path, 'resolve', side_effect=AssertionError) as resolve,
+                patch.object(Path, 'open', side_effect=AssertionError) as open_path,
+                patch.object(preflight, '_read_review_bytes', side_effect=AssertionError) as read,
+                patch.object(preflight, 'evaluate', side_effect=AssertionError) as evaluate,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                with self.assertRaisesRegex(ValueError, '^invalid_path$'):
+                    preflight.ordinary_file(root, spelling)
+                self.assertEqual(preflight.main(['--root', '.', '--review', spelling]), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), INVALID)
+                self.assertEqual(stderr.getvalue(), '')
+                root.__truediv__.assert_not_called()
+                for guard in (metadata, stat, resolve, open_path, read, evaluate):
+                    guard.assert_not_called()
+
     def test_repeated_path_selectors_stop_before_resolving_paths(self):
         """Keep ambiguous roots and review paths out of the preflight reader."""
         for flag in ('--root', '--review'):

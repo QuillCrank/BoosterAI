@@ -69,7 +69,7 @@ def ordinary_file(root, relative):
     if not isinstance(relative, str) or not relative or '\x00' in relative or ':' in relative:
         raise ValueError('invalid_path')
     raw = Path(relative)
-    if raw.is_absolute() or raw.drive or '..' in raw.parts or not raw.parts:
+    if raw.anchor or '..' in raw.parts or not raw.parts:
         raise ValueError('invalid_path')
     if isinstance(raw, PureWindowsPath) and any(
         part.partition('.')[0].rstrip(' ').upper() in _WINDOWS_DEVICE_NAMES
