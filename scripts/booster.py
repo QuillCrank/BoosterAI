@@ -904,7 +904,7 @@ def runtime_check(language, observed_version=None, requested_version=None):
 class _BoosterSubcommandParser(argparse.ArgumentParser):
     """Apply opt-in help diagnostics to the selected subcommand."""
 
-    _fixed_schema_help = False
+    _fixed_help_diagnostics = False
     _fixed_validate_help = False
     _fixed_later_self_check = False
 
@@ -924,7 +924,7 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
                     self.error('help option does not accept a value')
                 break
 
-        if self._fixed_schema_help:
+        if self._fixed_help_diagnostics:
             args = list(sys.argv[1:] if args is None else args)
             for index, option in enumerate(args):
                 if option == '--':
@@ -945,7 +945,7 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
             if self._fixed_later_self_check:
                 self.error('argument --root: expected one argument' if error.argument_name == '--root'
                            else 'invalid arguments. Use --help for usage.')
-            if not self._fixed_schema_help:
+            if not self._fixed_help_diagnostics:
                 raise
             self.error(
                 'help option does not accept a value'
@@ -966,12 +966,14 @@ def main():
     runtime.add_argument('--observed-version', action='append')
     runtime.add_argument('--requested-version', action='append',
                          help='Only for the user\'s explicit version request')
-    partials = sub.add_parser('partials-init')
+    partials = sub.add_parser('partials-init', exit_on_error=False)
+    partials._fixed_help_diagnostics = True
     partials.add_argument('--root', required=True)
     schema_status_parser = sub.add_parser('schema-status', exit_on_error=False)
-    schema_status_parser._fixed_schema_help = True
+    schema_status_parser._fixed_help_diagnostics = True
     schema_status_parser.add_argument('--root', required=True, action='append')
-    workspace = sub.add_parser('workspace-init')
+    workspace = sub.add_parser('workspace-init', exit_on_error=False)
+    workspace._fixed_help_diagnostics = True
     workspace.add_argument('--root', required=True)
     workspace.add_argument('--records-existing', action='append')
     workspace.add_argument('--create-records', action='store_true')

@@ -1301,6 +1301,36 @@ class SelfCheckRootCliTests(unittest.TestCase):
                 self.assertNotIn(marker, output)
 
 
+class InitializerHelpCliTests(unittest.TestCase):
+    def test_selected_initializers_refuse_attached_help_before_dispatch(self):
+        value = 'opaque-help-operand'
+        flags = (f'--help={value}', f'--hel={value}', f'-h{value}', f'-h={value}',
+                 f'-hh{value}', '--help=', '-h=')
+        for command in ('partials-init', 'workspace-init'):
+            for prefix in ((), ('--unexpected-root',)):
+                for flag in flags:
+                    argv = ['booster.py', *prefix, command, '--root', 'selected-project', flag]
+                    with (
+                        self.subTest(argv=argv),
+                        patch.object(sys, 'argv', argv),
+                        patch.object(b, 'partials_init') as initialize_partials,
+                        patch.object(b, 'workspace_init') as initialize_workspace,
+                        redirect_stdout(io.StringIO()) as stdout,
+                        redirect_stderr(io.StringIO()) as stderr,
+                    ):
+                        with self.assertRaises(SystemExit) as error:
+                            b.main()
+                        initialize_partials.assert_not_called()
+                        initialize_workspace.assert_not_called()
+                        self.assertEqual(error.exception.code, 2)
+                        self.assertEqual(stdout.getvalue(), '')
+                        self.assertTrue(stderr.getvalue().startswith(f'usage: booster.py {command} '))
+                        self.assertTrue(stderr.getvalue().endswith(
+                            f'booster.py {command}: error: help option does not accept a value\n'
+                        ))
+                        self.assertNotIn(value, stderr.getvalue())
+
+
 class WorkspaceInitRootCliTests(unittest.TestCase):
     def test_selected_workspace_init_redacts_remaining_arguments(self):
         operand = 'opaque-workspace-operand'
