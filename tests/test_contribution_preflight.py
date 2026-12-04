@@ -5,6 +5,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import unittest
@@ -53,6 +54,36 @@ class ContributionArgumentBoundaryTests(unittest.TestCase):
                 else:
                     self.assertEqual(stdout.getvalue(), '')
                     self.assertEqual(stderr.getvalue(), 'invalid arguments; no contribution was evaluated\n')
+
+
+    def test_embedded_runpy_leaves_caller_original_stderr_open(self):
+        class CallerStream(io.StringIO):
+            def __init__(self):
+                super().__init__()
+                self.flushes = 0
+
+            def flush(self):
+                self.flushes += 1
+                raise OSError('synthetic borrowed stderr flush failure')
+
+        for arguments in (['--review', 'inert-a', '--review', 'inert-b'],
+                          ['--help=synthetic-value']):
+            errors = CallerStream()
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(sys, 'argv', [str(SCRIPT), *arguments]),
+                patch.object(sys, '__stderr__', errors),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+                contextlib.redirect_stderr(errors),
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                runpy.run_path(str(SCRIPT), run_name='__main__')
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertFalse(errors.closed)
+            self.assertEqual(errors.flushes, 0)
+            self.assertEqual(errors.getvalue(),
+                             'invalid arguments; no contribution was evaluated\n')
 
 
 class ContributionReportDeliveryTests(unittest.TestCase):

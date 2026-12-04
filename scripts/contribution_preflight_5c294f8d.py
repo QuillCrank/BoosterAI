@@ -1,6 +1,7 @@
 """Offline contribution-input preflight; never grants authority or creates a PR."""
 
 import argparse
+from importlib.machinery import SourceFileLoader
 import json
 import os
 from pathlib import Path, PureWindowsPath
@@ -36,7 +37,21 @@ class PrivateArgumentParser(argparse.ArgumentParser):
         This prevents unrecognized argument values from leaking to stderr; the
         standard help option remains available without touching contribution data.
         """
-        self.exit(2, 'invalid arguments; no contribution was evaluated\n')
+        diagnostic = 'invalid arguments; no contribution was evaluated\n'
+        # A file launch supplies its main loader without a module spec.
+        loader = globals().get('__loader__')
+        stderr = sys.stderr
+        if (__name__ == '__main__' and isinstance(loader, SourceFileLoader)
+                and loader.name == '__main__' and globals().get('__spec__', False) is None
+                and stderr is not None and stderr is sys.__stderr__):
+            if not _write_report_text(stderr, diagnostic):
+                # Prevent a failed original stream from being flushed at shutdown.
+                try:
+                    stderr.close()
+                except (OSError, ValueError):
+                    pass
+            self.exit(2)
+        self.exit(2, diagnostic)
 
 
 def project_root(requested):
