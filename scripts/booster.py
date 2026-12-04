@@ -1004,6 +1004,7 @@ def main():
         if unknown:
             selected = {
                 'validate': validate_parser, 'runtime-check': runtime, 'self-check': self_check_parser,
+                'schema-status': schema_status_parser,
             }.get(args.command)
             if selected is not None:
                 selected.error('unrecognized arguments. Use --help for usage.')

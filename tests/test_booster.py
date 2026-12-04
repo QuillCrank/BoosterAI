@@ -1338,6 +1338,30 @@ class SchemaStatusRootCliTests(unittest.TestCase):
                                      'usage: booster.py schema-status [-h] --root ROOT\n'
                                      'booster.py schema-status: error: help option does not accept a value\n')
 
+    def test_selected_schema_status_redacts_remaining_arguments(self):
+        marker = 'sample'
+        selected = ['schema-status', '--root', 'selected-project']
+        extras = ([marker], [f'--unexpected={marker}'], ['--unexpected', marker], ['--', marker])
+        cases = [[*prefix, *selected, *args] for prefix in ([], ['--unused']) for args in extras]
+        cases.append([f'--unused={marker}', *selected])
+        for operands in cases:
+            with (
+                self.subTest(operands=operands),
+                patch.object(sys, 'argv', ['booster.py', *operands]),
+                patch.object(b, 'schema_status') as check,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                b.main()
+            check.assert_not_called()
+            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue(),
+                             'usage: booster.py schema-status [-h] --root ROOT\n'
+                             'booster.py schema-status: error: '
+                             'unrecognized arguments. Use --help for usage.\n')
+
     def test_invalid_roots_stop_before_schema_status(self):
         first, second = 'first-private-root', 'second-private-root'
         cases = (
