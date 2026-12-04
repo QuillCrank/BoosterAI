@@ -94,6 +94,30 @@ class DirectoryFinderNameValidationTests(unittest.TestCase):
                                  {'error': 'name must be a single nonempty directory name'})
 
 
+class DirectoryFinderRootValidationTests(unittest.TestCase):
+    def test_empty_root_iterable_stops_before_inspection_or_scan(self):
+        class EmptyIterable:
+            def __iter__(self):
+                return iter(())
+
+            def __bool__(self):
+                raise TypeError('root iterable has no truth value')
+
+        for roots in (None, [], (), iter(()), (root for root in ()), EmptyIterable()):
+            with (
+                self.subTest(roots=roots),
+                patch.object(finder.os.path, 'abspath', side_effect=AssertionError) as normalize,
+                patch.object(finder.Path, 'lstat', side_effect=AssertionError) as inspect,
+                patch.object(finder.os, 'scandir', side_effect=AssertionError) as scan,
+            ):
+                with self.assertRaisesRegex(ValueError, '^at least one search root is required$'):
+                    finder.find_named_directories(roots, 'References')
+                normalize.assert_not_called()
+                inspect.assert_not_called()
+                scan.assert_not_called()
+
+
+
 class DirectoryFinderTests(unittest.TestCase):
     def setUp(self):
         self.root = workspace(self)

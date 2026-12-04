@@ -22,6 +22,7 @@ def find_named_directories(roots, name):
     make the result incomplete; symbolic links and junctions are not traversed.
     """
     _require_literal_name(name)
+    roots = [] if roots is None else [root for root in roots]
     if not roots:
         raise ValueError('at least one search root is required')
 
