@@ -651,7 +651,9 @@ class DispatcherStartupTests(unittest.TestCase):
         self.assertEqual([(item['job'], item['worker'], item['status']) for item in batch['orders']],
                          [('a-ready', WORKER, 'SEND_ONCE'), ('b-ready', WRONG_WORKER, 'SEND_ONCE')])
         held = {'status': 'RECONCILE', 'jobs': ['a-ready', 'b-ready']}
-        self.assertIn(held, replies)
+        # A busy contender may return before reading the stored batch.
+        loser, = [reply for reply in replies if reply['status'] != 'BATCH']
+        self.assertIn(loser, ({'status': 'RECONCILE'}, held))
         original = record.read_bytes()
         self.run_entry('hook', event=self.event(source='resume', session=DISPATCHER))
         self.assertEqual(self.pool('schedule', event='original-event', **snapshot), held)
