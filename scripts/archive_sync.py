@@ -122,7 +122,20 @@ def _read_snapshot_bytes(path, limit, remaining, size_error):
 def _read_metadata_json(path, size_error):
     """Bound metadata before strict UTF-8 decoding and JSON parsing."""
     raw = _read_snapshot_bytes(path, MAX_METADATA, MAX_METADATA, size_error)
-    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_manifest_object)
+    return _decode_metadata_json(raw)
+
+
+def _decode_metadata_json(raw):
+    """Decode strict UTF-8 archive metadata with fixed integer conversion errors."""
+    def bounded_integer(literal):
+        """Decode an integer token within the runtime limit using a fixed error."""
+        try:
+            return int(literal)
+        except ValueError:
+            raise ValueError('archive metadata JSON integer exceeds the supported digit limit') from None
+
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique_manifest_object,
+                      parse_int=bounded_integer)
 
 
 def verify_snapshot(work,commit):
