@@ -89,14 +89,20 @@ class HarnessSourceBudget(unittest.TestCase):
         raw = b'{}'
         path = Mock(spec=Path, suffix='.json')
         path.stat.return_value.st_size = len(raw)
-        path.open.return_value = BytesIO(raw)
+        stream = BytesIO(raw)
+        path.open.return_value = stream
         bundle = {'cards': []}
         with (patch.object(h._CORE, '_path', return_value=(path, True)),
               patch.object(h._CORE, '_read_hash', return_value=sha256(raw).hexdigest()) as digest,
+              patch.object(stream, 'fileno', return_value=17),
+              patch.object(h.os, 'fstat', return_value=path.stat.return_value) as opened,
+              patch.object(stream, 'read', wraps=stream.read) as read,
               patch.object(h._CARDS, 'generate_cards', return_value=bundle),
               patch.object(h._CARDS, 'validate_cards') as validate):
             self.assertEqual(h._source(ROOT, 'plan.json'), (bundle, {}))
         path.open.assert_called_once_with('rb')
+        opened.assert_called_once_with(17)
+        read.assert_called_once_with(len(raw) + 1)
         self.assertEqual(digest.call_args_list, [
             call(ROOT, 'plan.json', max_bytes=h._MAX_SOURCE),
             call(ROOT, 'plan.json', max_bytes=h._MAX_SOURCE),

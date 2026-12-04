@@ -152,9 +152,11 @@ def _source(root, relative):
     before = _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE)
     _require(before is not None, 'source changed while reading')
     with path.open('rb') as stream:
-        raw = stream.read(_MAX_SOURCE + 1)
+        opened_size = os.fstat(stream.fileno()).st_size
+        _require(opened_size <= _MAX_SOURCE, 'source changed while reading')
+        raw = stream.read(opened_size + 1)
     _require(
-        len(raw) <= _MAX_SOURCE and hashlib.sha256(raw).hexdigest() == before
+        len(raw) == opened_size and hashlib.sha256(raw).hexdigest() == before
         and _CORE._read_hash(root, relative, max_bytes=_MAX_SOURCE) == before,
         'source changed while reading',
     )
