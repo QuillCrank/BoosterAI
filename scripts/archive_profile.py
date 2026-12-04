@@ -211,7 +211,11 @@ def validate_entry(entry, schema=None):
     if entry['categoryAliases'] != sorted(entry['categoryAliases']):
         raise ValueError('category aliases must be sorted')
     if entry.get('evidence_basis') == 'sanitized-summary-sha256':
-        observed = hashlib.sha256(entry['test_summary'].encode('utf-8')).hexdigest()
+        try:
+            summary = entry['test_summary'].encode('utf-8')
+        except UnicodeEncodeError:
+            raise ValueError('invalid archive evidence summary UTF-8') from None
+        observed = hashlib.sha256(summary).hexdigest()
         if entry['evidence_sha256'] != observed:
             raise ValueError('sanitized evidence summary hash mismatch')
     code = Path(entry['code'])
