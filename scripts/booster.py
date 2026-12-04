@@ -3,6 +3,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -78,6 +79,16 @@ def _read_plan_text(path):
     _, text, _ = _read_complete_text(path, 'utf-8-sig', 'plan file changed while reading')
     return text
 
+
+def parse_finite_json_float(text):
+    """Decode a JSON decimal or exponent token as a finite Python float.
+
+    Keep the decoder's usual rounding and reject tokens that round to infinity
+    with the same error as a bare non-finite literal.
+    """
+    number = float(text)
+    require(math.isfinite(number), 'non-finite JSON number')
+    return number
 
 def instant(value):
     require(isinstance(value, str), 'timestamp must be string')
@@ -966,6 +977,7 @@ def main():
             try:
                 plan = json.loads(plan_text, object_pairs_hook=unique_json_object,
                                   parse_int=parse_json_integer,
+                                  parse_float=parse_finite_json_float,
                                   parse_constant=reject_json_constant)
             except RecursionError:
                 raise ValueError('plan JSON nesting is too deep') from None
