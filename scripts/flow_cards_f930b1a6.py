@@ -283,9 +283,13 @@ def main(argv=None, *, _owned_stdout=None, _standalone=False):
         source = sys.stdin
         if _standalone and source is None:
             raise ValueError("unable to read stdin")
+        buffer = None
         try:
-            raw_bytes = source.buffer.read(_MAX_STDIN + 1)
-        except OSError:
+            buffer = source.buffer
+            raw_bytes = buffer.read(_MAX_STDIN + 1)
+        except (OSError, ValueError) as error:
+            if isinstance(error, ValueError) and not getattr(buffer, "closed", False):
+                raise
             raise ValueError("unable to read stdin") from None
         _require(len(raw_bytes) <= _MAX_STDIN, "input too large")
         raw = raw_bytes.decode("utf-8")

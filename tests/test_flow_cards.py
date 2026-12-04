@@ -566,6 +566,27 @@ class FlowCardsOutputTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 1)
                 self.assertEqual(errors.splitlines(), [b"flow card output unavailable"])
 
+    def test_cli_reports_closed_binary_stdin_without_decoding(self):
+        from types import SimpleNamespace
+
+        for mode in ("drafts", "audit", "preview", "bind"):
+            with self.subTest(mode=mode):
+                buffer = io.BytesIO()
+                buffer.close()
+                with (
+                    patch.object(sys, "stdin", SimpleNamespace(buffer=buffer)),
+                    patch.object(sys, "stdout", io.StringIO()) as output,
+                    patch.object(sys, "stderr", io.StringIO()) as errors,
+                    patch.object(json, "loads", side_effect=AssertionError) as decode,
+                    patch.object(flow, "parse_mermaid", side_effect=AssertionError) as parse,
+                ):
+                    self.assertEqual(flow.main([mode]), 2)
+                self.assertEqual(output.getvalue(), '{"valid": false, "error": "unable to read stdin"}\n')
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(output.closed or errors.closed)
+                decode.assert_not_called()
+                parse.assert_not_called()
+
     def test_direct_script_reports_absent_stdin_without_decoding(self):
         script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
         for mode in ("drafts", "audit", "preview", "bind"):
