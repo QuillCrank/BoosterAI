@@ -351,6 +351,31 @@ class PublicationScanRootArgumentTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 self.assert_root_rejected_before_access(argv)
 
+    def test_invalid_arguments_keep_exit_two_when_borrowed_stderr_cannot_flush(self):
+        for module_name in (scanner.__name__, '__main__'):
+            with (
+                self.subTest(module_name=module_name),
+                patch.object(scanner, '__name__', module_name),
+                patch.object(scanner, 'validated_root', side_effect=AssertionError) as validate,
+                patch.object(scanner, '_read_manifest_bytes', side_effect=AssertionError) as read,
+                patch.object(scanner, 'scan_manifest', side_effect=AssertionError) as scan,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+                patch.object(stderr, 'write', wraps=stderr.write) as write,
+                patch.object(stderr, 'flush', side_effect=OSError('synthetic stderr flush failure')) as flush,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                scanner.main(['--unexpected=sample'])
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue(), 'invalid arguments\n')
+            self.assertFalse(stderr.closed)
+            write.assert_called_once_with('invalid arguments\n')
+            flush.assert_called_once_with()
+            validate.assert_not_called()
+            read.assert_not_called()
+            scan.assert_not_called()
+
     def test_nonblank_root_keeps_its_original_spelling(self):
         root = ' project folder'
         manifest = {'files': ['LICENSE'], 'private_terms': [], 'old_commits': []}

@@ -85,7 +85,8 @@ class PrivateParser(argparse.ArgumentParser):
 
     def error(self, message):
         """Exit with a fixed message, ignoring the parser's potentially private details."""
-        self.exit(2, 'invalid arguments\n')
+        _write_text(sys.stderr, 'invalid arguments\n')
+        self.exit(2)
 
 
 def validated_root(requested):
