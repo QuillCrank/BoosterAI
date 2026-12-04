@@ -163,6 +163,7 @@ def main(argv=None):
     try:
         parser = _FinderArgumentParser(
             description='Find a folder by its exact name without following links.',
+            allow_abbrev=False,
             exit_on_error=False,
         )
         parser.add_argument('--name', required=True, help='exact folder name')
@@ -177,6 +178,10 @@ def main(argv=None):
                 break
             if argument.startswith('--='):
                 parser.error(unexpected_message)
+            # Keep the published help aliases while requiring exact scope options.
+            option, separator, _ = argument.partition('=')
+            if option in ('--h', '--he', '--hel'):
+                arguments[index] = '--help' + separator
             # Leave help precedence and option errors to argparse.
             if argument.startswith('-h') and argument[2:].strip('h'):
                 arguments[index] = '--help='

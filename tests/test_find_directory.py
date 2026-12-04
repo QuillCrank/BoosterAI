@@ -109,6 +109,46 @@ class DirectoryFinderArgumentTests(unittest.TestCase):
             drives.assert_not_called()
 
 
+    def test_abbreviated_scope_options_stop_before_drive_or_search(self):
+        cases = (
+            ['--nam', 'SampleFolder', '--root', 'synthetic-root'],
+            ['--name', 'SampleFolder', '--roo=synthetic-root'],
+            ['--name', 'SampleFolder', '--all-local'],
+        )
+        for arguments in cases:
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(finder, 'windows_local_drives', side_effect=AssertionError) as drives,
+                patch.object(finder, 'find_named_directories', side_effect=AssertionError) as search,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                finder.main(arguments)
+            self.assertEqual(stopped.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertNotIn('synthetic-root', stderr.getvalue())
+            drives.assert_not_called()
+            search.assert_not_called()
+
+    def test_full_all_local_option_dispatches_only_to_the_selected_handlers(self):
+        roots = ['synthetic-drive']
+        result = {'complete': True, 'matches': []}
+        with (
+            patch.object(finder, 'windows_local_drives', return_value=roots) as drives,
+            patch.object(finder, 'find_named_directories', return_value=result) as search,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            self.assertEqual(finder.main(['--name=--help=literal', '--all-local-drives']), 1)
+        drives.assert_called_once_with()
+        search.assert_called_once_with(roots, '--help=literal')
+        self.assertEqual(json.loads(stdout.getvalue()), {
+            'name': '--help=literal', 'roots': roots, **result,
+        })
+        self.assertEqual(stderr.getvalue(), '')
+
+
 class DirectoryFinderNameValidationTests(unittest.TestCase):
     def test_invalid_names_never_enumerate_drives(self):
         """Invalid literal names fail before the broad-scope OS lookup."""
