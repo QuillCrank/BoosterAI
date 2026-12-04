@@ -505,7 +505,7 @@ def rollback(repository,commit,scratch=None):
 def main():
     parser=argparse.ArgumentParser(description=__doc__);sub=parser.add_subparsers(dest='command',required=True)
     update=sub.add_parser('sync');update.add_argument('--root',required=True);update.add_argument('--force',action='store_true');update.add_argument('--scratch')
-    find = sub.add_parser('search')
+    find = sub.add_parser('search', allow_abbrev=False)
     find.add_argument('--root', required=True, action='append')
     profile.add_archive_search_filters(find)
     back=sub.add_parser('rollback');back.add_argument('--root',required=True);back.add_argument('--commit',required=True);back.add_argument('--scratch')

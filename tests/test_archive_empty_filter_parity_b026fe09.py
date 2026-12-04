@@ -90,6 +90,36 @@ class ArchiveRepeatedFilterParityTest(unittest.TestCase):
         (archive_sync, 'search', 'search'),
     )
 
+    def assert_abbreviated_options_rejected(self, module, command, handler):
+        cases = (
+            ['--roo', str(PROJECT)],
+            ['--root', str(PROJECT), '--quer', 'one'],
+            ['--root', str(PROJECT), '--catego', 'two'],
+            ['--root', str(PROJECT), '--ta', 'three'],
+        )
+        for flags in cases:
+            args = [module.__name__, command, *flags]
+            stdout, stderr = StringIO(), StringIO()
+            with self.subTest(flags=flags):
+                with (
+                    patch.object(sys, 'argv', args),
+                    patch.object(module, handler, return_value={}) as search,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                    self.assertRaises(SystemExit) as status,
+                ):
+                    module.main()
+                self.assertEqual(status.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertIn('error:', stderr.getvalue())
+                search.assert_not_called()
+
+    def test_snapshot_search_rejects_abbreviated_options_before_dispatch(self):
+        self.assert_abbreviated_options_rejected(archive_sync, 'search', 'search')
+
+    def test_common_search_rejects_abbreviated_options_before_dispatch(self):
+        self.assert_abbreviated_options_rejected(project_tools, 'search-archive', 'archive_search')
+
     def test_conflicts_exit_before_search(self):
         pairs = (('first', 'second'), ('second', 'first'), ('', 'first'), ('first', ''))
         for module, command, method in self.readers:

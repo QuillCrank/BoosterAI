@@ -1363,7 +1363,7 @@ def main():
     check.add_argument('--name', required=True, action='append')
     check.add_argument('--version', required=True, action='append')
     archive=sub.add_parser('archive-example');archive.add_argument('--root',required=True);archive.add_argument('--source',required=True);archive.add_argument('--review',required=True)
-    search = sub.add_parser('search-archive')
+    search = sub.add_parser('search-archive', allow_abbrev=False)
     search.add_argument('--root', required=True, action='append')
     profile.add_archive_search_filters(search)
     link=sub.add_parser('link-archive-files');link.add_argument('--root',required=True);link.add_argument('--file',required=True);link.add_argument('--related-file',required=True);link.add_argument('--strength',required=True,type=float);link.add_argument('--derived-from',action='store_true')
