@@ -70,6 +70,24 @@ class BuildPluginPayloadTests(unittest.TestCase):
         self.assertEqual(result.stdout, b'')
         self.assertIn(result.stderr, (b'invalid runtime build input\n', b'invalid runtime build input\r\n'))
 
+    def test_help_uses_the_builder_name_when_embedded(self):
+        direct = self.run_builder(b'', '--help')
+        launcher = (
+            "import runpy, sys; main = runpy.run_path(sys.argv[1])['main']; "
+            "sys.argv[0] = 'synthetic-builder-alias.py'; sys.stdin = None; "
+            "raise SystemExit(main(['--help']))"
+        )
+        embedded = subprocess.run(
+            [sys.executable, '-I', '-S', '-B', '-c', launcher, str(BUILDER)],
+            capture_output=True, timeout=10,
+        )
+
+        self.assertEqual(direct.returncode, 0)
+        self.assertTrue(direct.stdout.startswith(b'usage: build_plugin_payload_e6c19a72.py '))
+        self.assertEqual(direct.stderr, b'')
+        self.assertEqual((embedded.returncode, embedded.stdout, embedded.stderr),
+                         (direct.returncode, direct.stdout, direct.stderr))
+
     def test_embedded_output_failure_preserves_original_process_stdout(self):
         """Keep the caller's original text stream and binary buffer open."""
         entry = r"""

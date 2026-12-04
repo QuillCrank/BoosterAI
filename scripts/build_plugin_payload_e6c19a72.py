@@ -215,7 +215,8 @@ def build_payload(raw, recipe_hash, envelope_hash=None):
 
 def main(argv=None):
     """Read the release material from stdin and stream an archive or a fixed error."""
-    parser = BuildArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = BuildArgumentParser(prog="build_plugin_payload_e6c19a72.py",
+                                 description=__doc__, allow_abbrev=False)
     parser.add_argument("--recipe-sha256", required=True, action="append")
     parser.add_argument("--envelope-sha256", action="append")
     args = parser.parse_args(argv)
