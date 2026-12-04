@@ -71,6 +71,71 @@ class ProjectToolsRootHelpTests(unittest.TestCase):
                     self.assertEqual(self.invoke([option, *later]), expected)
 
 
+class LogArgumentDiagnosticsTests(unittest.TestCase):
+    def test_invalid_log_arguments_hide_supplied_values_before_dispatch(self):
+        marker = 'synthetic-private'
+        required = ['--root', 'synthetic-root', '--summary', 'checkpoint']
+        unknown = 'unrecognized arguments. Use --help for usage.'
+        invalid_status = 'argument --status: choose from work, verified, blocked'
+        help_value = '--help does not take a value'
+        for options, diagnostic in (
+            (['--help=' + marker], help_value),
+            (['--hel=' + marker], help_value),
+            (['-h=' + marker], help_value),
+            (['-h' + marker], help_value),
+            (['--evidence'], 'argument --evidence: expected one argument'),
+            (['--status', marker], invalid_status),
+            (['--status=' + marker], invalid_status),
+            (['--=' + marker], 'ambiguous option: --= could match --help, --root, --summary, --status, --evidence'),
+            (['--s=' + marker], 'ambiguous option: --s= could match --summary, --status'),
+            (['--unknown=' + marker], unknown),
+            ([marker], unknown),
+            (['--', marker], unknown),
+        ):
+            argv = ['project_tools.py', 'log', *required, *options]
+            with (
+                self.subTest(options=options),
+                patch.object(sys, 'argv', argv),
+                patch.object(p, 'log_event', side_effect=AssertionError) as writer,
+                patch.object(p, 'workspace', side_effect=AssertionError) as workspace_access,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                p.main()
+            self.assertEqual(stopped.exception.code, 2)
+            writer.assert_not_called()
+            workspace_access.assert_not_called()
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertNotIn(marker, stderr.getvalue())
+            self.assertEqual(stderr.getvalue().splitlines()[-1],
+                             f'project_tools.py log: error: {diagnostic}')
+
+    def test_log_keeps_scalar_values_and_status_dispatch(self):
+        for options, status, evidence in (
+            ([], 'work', None),
+            (['--status', 'work'], 'work', None),
+            (['--status=verified', '--evidence', 'proof'], 'verified', 'proof'),
+            (['--status', 'blocked', '--evidence=proof'], 'blocked', 'proof'),
+            (['--status', 'verified', '--status', 'blocked'], 'blocked', None),
+        ):
+            argv = ['project_tools.py', 'log', '--root', 'synthetic-root',
+                    '--summary=--help=literal', *options]
+            with (
+                self.subTest(options=options),
+                patch.object(sys, 'argv', argv),
+                patch.object(p, 'log_event', return_value={'simulated': True}) as writer,
+                patch.object(p, 'workspace', side_effect=AssertionError) as workspace_access,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                self.assertEqual(p.main(), 0)
+            writer.assert_called_once_with('synthetic-root', '--help=literal', status, evidence)
+            workspace_access.assert_not_called()
+            self.assertEqual(json.loads(stdout.getvalue()), {'simulated': True})
+            self.assertEqual(stderr.getvalue(), '')
+
+
 class RegisterHelperArgumentDiagnosticsTests(unittest.TestCase):
     def test_invalid_registration_arguments_hide_values_before_dispatch(self):
         marker = 'private-registration-option'

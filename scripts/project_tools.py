@@ -1278,6 +1278,7 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
     """Keep guarded diagnostics in the selected parser."""
 
     _index_search = False
+    _log = False
     _helper_registration = False
     _purge_logs = False
     _plan_log_deletion = False
@@ -1291,14 +1292,14 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
                     break
                 if option.startswith('--='):
                     args[index] = '--='
-        if not (self._index_search or self._helper_registration or self._purge_logs
+        if not (self._index_search or self._log or self._helper_registration or self._purge_logs
                 or self._plan_log_deletion):
             return super().parse_known_args(args, namespace)
         args = list(sys.argv[1:] if args is None else args)
         for index, option in enumerate(args):
             if option == '--':
                 break
-            if self._helper_registration and option.startswith('--'):
+            if (self._helper_registration or self._log) and option.startswith('--'):
                 name, separator, value = option.partition('=')
                 if (separator and value and name not in self._option_string_actions
                         and len(self._get_option_tuples(option)) > 1):
@@ -1322,6 +1323,13 @@ def _project_index_kind(value):
     return value
 
 
+def _log_status(value):
+    """Convert a log status without echoing an invalid value."""
+    if value not in LOG_SUMMARIES:
+        raise argparse.ArgumentTypeError('choose from ' + ', '.join(LOG_SUMMARIES))
+    return value
+
+
 def _register_source_scope(value):
     """Convert an invalid helper source scope to a value-free diagnostic."""
     if value not in ('workspace', 'project'):
@@ -1334,7 +1342,13 @@ def main():
     parser=argparse.ArgumentParser(prog='project_tools.py', description=__doc__)
     sub=parser.add_subparsers(dest='command', required=True,
                              parser_class=_ProjectToolsSubcommandParser)
-    log=sub.add_parser('log');log.add_argument('--root',required=True);log.add_argument('--summary',required=True);log.add_argument('--status',choices=['work','verified','blocked'],default='work');log.add_argument('--evidence')
+    log = sub.add_parser('log', exit_on_error=False)
+    log._log = True
+    log._mask_empty_option = True
+    log.add_argument('--root', required=True)
+    log.add_argument('--summary', required=True)
+    log.add_argument('--status', choices=LOG_SUMMARIES, type=_log_status, default='work')
+    log.add_argument('--evidence')
     register = sub.add_parser('register-helper', exit_on_error=False)
     register._helper_registration = True
     register._mask_empty_option = True
@@ -1388,6 +1402,8 @@ def main():
 
     args, unknown = parser.parse_known_args(arguments)
     if unknown:
+        if args.command == 'log':
+            log.error('unrecognized arguments. Use --help for usage.')
         if args.command == 'register-helper':
             register.error('unrecognized arguments. Use --help for usage.')
         if args.command == 'search-project-index':
