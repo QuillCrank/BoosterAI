@@ -1568,6 +1568,40 @@ class InitializerHelpCliTests(unittest.TestCase):
 
 
 class WorkspaceInitRootCliTests(unittest.TestCase):
+    def test_attached_workspace_help_prefixes_keep_parser_precedence(self):
+        root = ['--root', 'selected-project']
+        marker = 'neutral-help-value'
+        for name in ('--h', '--he', '--hel', '--help'):
+            for value in (marker, ''):
+                option = name + '=' + value
+                cases = (
+                    ([*root, option], 2, 'help option does not accept a value'),
+                    (['--help', option], 0, ''),
+                    (['--schema', option], 2, 'argument --schema: expected one argument'),
+                    ([*root, '--', option], 2, 'unrecognized arguments. Use --help for usage.'),
+                )
+                for flags, status, diagnostic in cases:
+                    with (
+                        self.subTest(flags=flags),
+                        patch.object(sys, 'argv', ['booster.py', 'workspace-init', *flags]),
+                        patch.object(b, 'workspace_init', side_effect=AssertionError) as initialize,
+                        redirect_stdout(io.StringIO()) as stdout,
+                        redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as error,
+                    ):
+                        b.main()
+                    initialize.assert_not_called()
+                    self.assertEqual(error.exception.code, status)
+                    if status == 0:
+                        self.assertTrue(stdout.getvalue().startswith('usage: booster.py workspace-init '))
+                        self.assertEqual(stderr.getvalue(), '')
+                    else:
+                        self.assertEqual(stdout.getvalue(), '')
+                        self.assertTrue(stderr.getvalue().endswith(
+                            f'booster.py workspace-init: error: {diagnostic}\n'
+                        ))
+                    self.assertNotIn(marker, stdout.getvalue() + stderr.getvalue())
+
     def test_selected_workspace_init_requires_complete_option_names(self):
         value = 'neutral-option-value'
         root = ['--root', 'selected-project']

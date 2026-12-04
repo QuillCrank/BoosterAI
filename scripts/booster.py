@@ -943,6 +943,13 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
     _fixed_gc_plan_help = False
     _fixed_validate_help = False
     _fixed_later_self_check = False
+    _fixed_attached_long_help = False
+
+    def _parse_optional(self, arg_string):
+        """Route value-bearing help abbreviations through normal help validation."""
+        if self._fixed_attached_long_help and arg_string.startswith(('--h=', '--he=', '--hel=')):
+            arg_string = '--help=' + arg_string.partition('=')[2]
+        return super()._parse_optional(arg_string)
 
     def parse_known_args(self, args=None, namespace=None):
         if self._fixed_validate_help:
@@ -1015,6 +1022,7 @@ def main(*, _owns_stdout=False):
     schema_status_parser.add_argument('--root', required=True, action='append')
     workspace = sub.add_parser('workspace-init', allow_abbrev=False, exit_on_error=False)
     workspace._fixed_help_diagnostics = True
+    workspace._fixed_attached_long_help = True
     workspace.add_argument('--root', required=True)
     workspace.add_argument('--records-existing', action='append')
     workspace.add_argument('--create-records', action='store_true')
