@@ -566,6 +566,37 @@ class FlowCardsOutputTests(unittest.TestCase):
                 self.assertEqual(process.returncode, 1)
                 self.assertEqual(errors.splitlines(), [b"flow card output unavailable"])
 
+    def test_absent_result_stdout_only_fails_for_direct_script(self):
+        script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
+        cases = (("drafts", SYNTHETIC_DOCUMENT.encode("utf-8"), 0), ("audit", b"{}", 2))
+        for mode, payload, borrowed_status in cases:
+            for entry in ("direct", "imported", "runpy"):
+                with self.subTest(mode=mode, entry=entry):
+                    errors = io.StringIO()
+                    with (io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8") as source,
+                          patch.object(sys, "argv", [script, mode]),
+                          patch.object(sys, "stdin", source),
+                          patch.object(sys, "stdout", None),
+                          patch.object(sys, "stderr", errors)):
+                        if entry == "imported":
+                            status = flow.main([mode])
+                        else:
+                            with self.assertRaises(SystemExit) as caught:
+                                if entry == "direct":
+                                    spec = importlib.util.spec_from_file_location("__main__", script)
+                                    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+                                else:
+                                    runpy.run_path(script, run_name="__main__")
+                            status = caught.exception.code
+                    if entry == "direct":
+                        self.assertEqual(status, 1)
+                        self.assertEqual(errors.getvalue(), "flow card output unavailable\n")
+                    else:
+                        self.assertEqual(status, borrowed_status)
+                        self.assertEqual(errors.getvalue(), "")
+                    self.assertFalse(errors.closed)
+
+
     def test_embedded_and_runpy_preserve_borrowed_streams(self):
         raw = SYNTHETIC_DOCUMENT.encode("utf-8")
         script = str(ROOT / "scripts/flow_cards_f930b1a6.py")

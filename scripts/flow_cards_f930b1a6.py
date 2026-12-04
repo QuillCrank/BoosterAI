@@ -34,6 +34,7 @@ _BUNDLE_FIELDS = {"format", "source_sha256", "diagram_sha256", "cards"}
 _EDGE_FIELDS = {"from", "to", "label"}
 _MAX_STDIN = 4 * 1024 * 1024
 _MAX_ROUTE_EDGES = 1024
+_OUTPUT_UNAVAILABLE = "flow card output unavailable"
 
 
 def _require(condition, message):
@@ -245,7 +246,7 @@ def _write_output(output, text, *, owned_stdout):
             output.close()
         except OSError:
             pass
-    print("flow card output unavailable", file=sys.stderr)
+    print(_OUTPUT_UNAVAILABLE, file=sys.stderr)
     return False
 
 
@@ -265,7 +266,7 @@ class _FlowCardsArgumentParser(argparse.ArgumentParser):
             self.exit(1)
 
 
-def main(argv=None, *, _owned_stdout=None):
+def main(argv=None, *, _owned_stdout=None, _standalone=False):
     """Expose bounded, non-executing source/draft operations on standard input.
 
     ``drafts`` reads UTF-8 Markdown directly. ``audit``, ``preview`` and ``bind``
@@ -314,12 +315,17 @@ def main(argv=None, *, _owned_stdout=None):
         response = json.dumps({"valid": False, "error": str(error)}, ensure_ascii=True)
         status = 2
 
-    if not _write_output(sys.stdout, response + "\n", owned_stdout=_owned_stdout):
+    output = sys.stdout
+    if _standalone and output is None:
+        print(_OUTPUT_UNAVAILABLE, file=sys.stderr)
+        return 1
+    if not _write_output(output, response + "\n", owned_stdout=_owned_stdout):
         return 1
     return status
 
 
 if __name__ == "__main__":
     # runpy.run_path on a script uses __main__ without a script loader.
-    owned_stdout = sys.__stdout__ if __loader__ is not None else None
-    raise SystemExit(main(_owned_stdout=owned_stdout))
+    standalone = __loader__ is not None
+    owned_stdout = sys.__stdout__ if standalone else None
+    raise SystemExit(main(_owned_stdout=owned_stdout, _standalone=standalone))
