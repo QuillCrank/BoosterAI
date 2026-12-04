@@ -81,19 +81,22 @@ class RuntimeCheckJsonDeliveryTests(unittest.TestCase):
             frame = getframe(depth + 1)
             return SimpleNamespace(f_back=None) if frame.f_code is code else frame
 
-        routes = (([], 0), (['--requested-version=synthetic-invalid'], 1))
+        # Use a controlled report independent of the test interpreter's default minimum.
+        routes = ((['--requested-version=3.12'], 0), (['--requested-version=synthetic-invalid'], 1))
         modes = ('owned-complete', 'owned-failure', 'direct-borrowed', 'runpy-borrowed')
         diagnostic = 'runtime-check output unavailable\n'
         for operands, original_status in routes:
             for mode in modes:
                 owned = mode.startswith('owned-')
                 failure = mode == 'owned-failure'
+                argv = [str(script), 'runtime-check', '--language', 'python',
+                        '--observed-version=3.12.0', *operands]
                 with (
                     self.subTest(operands=operands, mode=mode),
                     io.StringIO() as output,
                     io.StringIO() as other_stdout,
                     io.StringIO() as errors,
-                    patch.object(sys, 'argv', [str(script), 'runtime-check', '--language', 'python', *operands]),
+                    patch.object(sys, 'argv', argv),
                     patch.object(sys, '_getframe', getframe if mode == 'runpy-borrowed' else direct_frame),
                     patch.object(sys, '__stdout__', output if mode != 'direct-borrowed' else other_stdout),
                     redirect_stdout(output),
