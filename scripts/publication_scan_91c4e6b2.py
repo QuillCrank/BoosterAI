@@ -11,6 +11,7 @@ import sys
 
 OUTPUT_ERROR = 'could not write publication scan output\n'
 MAX_INPUT_BYTES = 4 * 1024 * 1024
+MANIFEST_READ_CHUNK_BYTES = 64 * 1024
 MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_FILES = 20000
 MAX_TERMS = 1000
@@ -273,7 +274,7 @@ def _read_manifest_bytes(stream):
     while True:
         remaining = MAX_INPUT_BYTES + 1 - len(raw)
         try:
-            chunk = stream.read(remaining)
+            chunk = stream.read(min(remaining, MANIFEST_READ_CHUNK_BYTES))
         except ValueError:
             raise OSError('standard input is unavailable') from None
         if not isinstance(chunk, bytes):

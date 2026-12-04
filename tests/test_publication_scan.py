@@ -2,7 +2,7 @@
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import importlib.util
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -20,6 +20,29 @@ SCRIPT = ROOT / 'scripts/publication_scan_91c4e6b2.py'
 spec = importlib.util.spec_from_file_location('publication_scan', SCRIPT)
 scanner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(scanner)
+
+
+class PublicationManifestChunkTests(unittest.TestCase):
+    def test_exact_cap_and_first_excess_use_bounded_requests(self):
+        """Keep each request bounded, including the one-byte final probe."""
+        chunk_size = 64 * 1024
+        limit = 4 * 1024 * 1024
+        payload = b' ' * limit
+        for excess in (b'', b' '):
+            with (
+                self.subTest(excess=bool(excess)),
+                BytesIO(payload + excess) as stream,
+                patch.object(stream, 'read', wraps=stream.read) as read,
+            ):
+                if excess:
+                    with self.assertRaises(scanner.ScanError) as stopped:
+                        scanner._read_manifest_bytes(stream)
+                    self.assertEqual(stopped.exception.code, 'invalid_manifest')
+                else:
+                    self.assertEqual(scanner._read_manifest_bytes(stream), payload)
+                requests = [item.args[0] for item in read.call_args_list]
+                self.assertEqual(requests, [chunk_size] * 64 + [1])
+                self.assertEqual(stream.tell(), limit + len(excess))
 
 
 class PublicationScanTests(unittest.TestCase):
@@ -469,7 +492,7 @@ class PublicationScanRootArgumentTests(unittest.TestCase):
             self.assertEqual(scanner.main(['--root', root]), 0)
         validate.assert_called_once_with(root)
         self.assertEqual([item.args[0] for item in stdin.buffer.read.call_args_list],
-                         [scanner.MAX_INPUT_BYTES + 1, scanner.MAX_INPUT_BYTES + 1 - len(body)])
+                         [64 * 1024] * 2)
         scan.assert_called_once_with(ROOT, manifest)
         self.assertEqual(json.loads(stdout.getvalue()), report)
         self.assertEqual(stderr.getvalue(), '')
