@@ -1275,11 +1275,19 @@ def search_project_index(project, query='', kind=None):
 
 
 class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
-    """Keep index search help diagnostics in the selected parser."""
+    """Keep guarded diagnostics in the selected parser."""
 
     _index_search = False
+    _mask_empty_option = False
 
     def parse_known_args(self, args=None, namespace=None):
+        if self._mask_empty_option:
+            args = list(sys.argv[1:] if args is None else args)
+            for index, option in enumerate(args):
+                if option == '--':
+                    break
+                if option.startswith('--='):
+                    args[index] = '--='
         if not self._index_search:
             return super().parse_known_args(args, namespace)
         args = list(sys.argv[1:] if args is None else args)
@@ -1309,6 +1317,7 @@ def main():
     log=sub.add_parser('log');log.add_argument('--root',required=True);log.add_argument('--summary',required=True);log.add_argument('--status',choices=['work','verified','blocked'],default='work');log.add_argument('--evidence')
     register=sub.add_parser('register-helper');register.add_argument('--root',required=True);register.add_argument('--name',required=True);register.add_argument('--version',required=True);register.add_argument('--source',required=True);register.add_argument('--evidence',required=True);register.add_argument('--target',required=True);register.add_argument('--source-scope',choices=['workspace','project'],default='workspace');register.add_argument('--function-docs-reviewed',action='store_true')
     check = sub.add_parser('check-helper')
+    check._mask_empty_option = True
     check.add_argument('--root', required=True, action='append')
     check.add_argument('--name', required=True, action='append')
     check.add_argument('--version', required=True, action='append')

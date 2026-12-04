@@ -216,6 +216,33 @@ class HelperLookupReadOnlyTests(unittest.TestCase):
         self.assertNotIn(missing_path, output)
         self.assertNotIn(path_sentinel, output)
 
+    def test_cli_masks_empty_option_values_before_lookup(self):
+        marker = "sample"
+        arguments = ["check-helper", "--root", "selected-project",
+                     "--name", "example", "--version", "1.0.0"]
+        expected = None
+        for prefix in ([], ["--unknown-root-option"]):
+            for option in ("--=", "--=" + marker):
+                argv = ["project_tools.py", *prefix, *arguments, option]
+                with (
+                    self.subTest(prefix=prefix, option=option),
+                    patch.object(sys, "argv", argv),
+                    patch.object(PROJECT_TOOLS, "helper_check") as check,
+                    redirect_stdout(io.StringIO()) as stdout,
+                    redirect_stderr(io.StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    PROJECT_TOOLS.main()
+                check.assert_not_called()
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), "")
+                output = stderr.getvalue()
+                self.assertIn("ambiguous option: --= ", output.splitlines()[-1])
+                self.assertNotIn(marker, output)
+                if expected is None:
+                    expected = output
+                self.assertEqual(output, expected)
+
     def test_cli_rejects_invalid_roots_before_helper_lookup(self):
         first, second = "first-private-root", "second-private-root"
         cases = (
