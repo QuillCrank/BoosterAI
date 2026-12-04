@@ -1025,6 +1025,9 @@ def main():
             result = runtime_check(languages[0], observed_version, requested_version)
         elif args.command == 'schema-status':
             roots = args.root
+            if roots == [[]]:
+                # Older argparse treats the attached literal "--" as a terminator.
+                roots = ['--']
             if len(roots) != 1 or not roots[0].strip():
                 schema_status_parser.error('--root may be supplied only once with a nonempty value')
             result = schema_status(roots[0])

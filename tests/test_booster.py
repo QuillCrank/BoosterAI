@@ -1362,6 +1362,21 @@ class SchemaStatusRootCliTests(unittest.TestCase):
                              'booster.py schema-status: error: '
                              'unrecognized arguments. Use --help for usage.\n')
 
+    def test_equals_bound_double_dash_is_forwarded_as_literal_schema_root(self):
+        report = {'acceptance_verified': False}
+        for option in ('--root=--', '--roo=--'):
+            with (
+                self.subTest(option=option),
+                patch.object(sys, 'argv', ['booster.py', 'schema-status', option]),
+                patch.object(b, 'schema_status', return_value=report) as check,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 0)
+            check.assert_called_once_with('--')
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+            self.assertEqual(stderr.getvalue(), '')
+
     def test_invalid_roots_stop_before_schema_status(self):
         first, second = 'first-private-root', 'second-private-root'
         cases = (
