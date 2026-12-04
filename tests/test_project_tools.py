@@ -122,6 +122,59 @@ class RegisterHelperArgumentDiagnosticsTests(unittest.TestCase):
             safe_path.assert_not_called()
 
 
+class RetentionPlanHelpArgumentDiagnosticsTests(unittest.TestCase):
+    def parse(self, *arguments):
+        """Capture parser exits and reject any attempted project or archive access."""
+        with (
+            patch.object(sys, 'argv', ['project_tools.py', *arguments]),
+            patch.object(p, 'workspace', side_effect=AssertionError) as workspace_access,
+            patch.object(p, 'safe', side_effect=AssertionError) as safe_path,
+            patch.object(p, 'locked', side_effect=AssertionError) as lock,
+            patch.object(p, 'plan_logs', side_effect=AssertionError) as plan,
+            patch.object(p, 'log_event', side_effect=AssertionError) as log,
+            patch.object(p, 'purge_logs', side_effect=AssertionError) as purge,
+            patch.object(p, 'archive_search', side_effect=AssertionError) as archive,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            p.main()
+        for effect in (workspace_access, safe_path, lock, plan, log, purge, archive):
+            effect.assert_not_called()
+        return stopped.exception.code, stdout.getvalue(), stderr.getvalue()
+
+    def test_attached_help_values_are_rejected_without_echo(self):
+        marker = 'sample-planner-help-value'
+        diagnostic = 'project_tools.py plan-log-deletion: error: --help does not take a value'
+        for option in ('--help=', '--hel=', '-h=', '-h', '-hh'):
+            for prefix in ((), ('--synthetic-root-option',)):
+                with self.subTest(option=option, prefix=prefix):
+                    code, stdout, stderr = self.parse(*prefix, 'plan-log-deletion', option + marker)
+                    self.assertEqual((code, stdout), (2, ''))
+                    self.assertEqual(stderr.splitlines()[-1:], [diagnostic])
+                    self.assertEqual(stderr.count(diagnostic), 1)
+                    self.assertNotIn(marker, stderr)
+
+    def test_ordinary_help_and_priority_preserve_root_values(self):
+        expected = self.parse('plan-log-deletion', '--help')
+        self.assertEqual((expected[0], expected[2]), (0, ''))
+        self.assertIn('--root ROOT', expected[1])
+        for arguments in (('-hh',), ('--hel',), ('--help', '-hignored'),
+                          ('-hhh', '--help=ignored'), ('--root=--help=literal', '--help')):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(self.parse('plan-log-deletion', *arguments), expected)
+
+    def test_missing_root_value_and_delimiter_keep_their_diagnostics(self):
+        missing = self.parse('plan-log-deletion')
+        self.assertEqual(missing[:2], (2, ''))
+        self.assertTrue(missing[2].endswith('the following arguments are required: --root\n'))
+        self.assertEqual(self.parse('plan-log-deletion', '--', '--help=literal'), missing)
+        expected = self.parse('plan-log-deletion', '--root')
+        self.assertEqual(expected[:2], (2, ''))
+        self.assertTrue(expected[2].endswith('argument --root: expected one argument\n'))
+        self.assertEqual(self.parse('plan-log-deletion', '--root', '-hvalue'), expected)
+
+
 class PurgeLogsArgumentDiagnosticsTests(unittest.TestCase):
     def parse(self, *arguments):
         """Capture parser exits and fail on any workspace or retention call."""

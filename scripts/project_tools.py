@@ -1280,6 +1280,7 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
     _index_search = False
     _helper_registration = False
     _purge_logs = False
+    _plan_log_deletion = False
     _mask_empty_option = False
 
     def parse_known_args(self, args=None, namespace=None):
@@ -1290,7 +1291,8 @@ class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
                     break
                 if option.startswith('--='):
                     args[index] = '--='
-        if not (self._index_search or self._helper_registration or self._purge_logs):
+        if not (self._index_search or self._helper_registration or self._purge_logs
+                or self._plan_log_deletion):
             return super().parse_known_args(args, namespace)
         args = list(sys.argv[1:] if args is None else args)
         for index, option in enumerate(args):
@@ -1359,7 +1361,9 @@ def main():
     local_search.add_argument('--query', action='append')
     local_search.add_argument('--kind', choices=PROJECT_INDEX_KINDS,
                               type=_project_index_kind, action='append')
-    sub.add_parser('plan-log-deletion').add_argument('--root',required=True)
+    retention = sub.add_parser('plan-log-deletion', exit_on_error=False)
+    retention._plan_log_deletion = True
+    retention.add_argument('--root', required=True)
     purge = sub.add_parser('purge-logs', exit_on_error=False)
     purge._purge_logs = True
     purge.add_argument('--root', required=True)
