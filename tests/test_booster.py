@@ -23,6 +23,55 @@ spec.loader.exec_module(b)
 def plan():
     return {'revision':'r1','goal':'visible value','next':'a','nodes':[{'id':'a','owner':'one','depends_on':[], 'status':'planned','acceptance':'value is visible','target':'real-terminal','revision':'r1'}]}
 
+class RuntimeCheckJsonDeliveryTests(unittest.TestCase):
+    def test_borrowed_runtime_output_is_checked_on_both_json_paths(self):
+        argv = ['booster.py', 'runtime-check', '--language', 'python']
+        report = {'valid': True, 'runtime_changed': False}
+        error = {'error': 'synthetic runtime validation error'}
+        cases = (
+            ('report', report, None, json.dumps(report, indent=2) + '\n', 0),
+            ('error', None, ValueError(error['error']), json.dumps(error) + '\n', 1),
+        )
+        outcomes = (
+            ('complete', None, None),
+            ('zero', 0, None),
+            ('short', 5, None),
+            ('write_error', 0, OSError('synthetic output write failure')),
+        )
+        diagnostic = 'runtime-check output unavailable\n'
+        for route, value, runtime_error, wire, status in cases:
+            for mode, limit, write_error in outcomes:
+                with self.subTest(route=route, mode=mode), io.StringIO() as output, io.StringIO() as errors:
+                    store = output.write
+
+                    def write_prefix(text):
+                        if write_error is not None:
+                            raise write_error
+                        return store(text[:limit])
+
+                    with (
+                        patch.object(sys, 'argv', argv),
+                        patch.object(b, 'runtime_check', return_value=value, side_effect=runtime_error) as check,
+                        redirect_stdout(output), redirect_stderr(errors),
+                        patch.object(output, 'write', side_effect=write_prefix) as write,
+                        patch.object(output, 'flush') as flush,
+                        patch.object(errors, 'write', wraps=errors.write) as write_error_message,
+                    ):
+                        result = b.main()
+                    check.assert_called_once_with('python', None, None)
+                    self.assertEqual(result, status if mode == 'complete' else 1)
+                    self.assertEqual(output.getvalue(), wire[:limit])
+                    self.assertEqual(errors.getvalue(), '' if mode == 'complete' else diagnostic)
+                    write.assert_called_once_with(wire)
+                    flush.assert_not_called()
+                    self.assertFalse(output.closed)
+                    self.assertFalse(errors.closed)
+                    if mode == 'complete':
+                        write_error_message.assert_not_called()
+                    else:
+                        write_error_message.assert_called_once_with(diagnostic)
+
+
 class RuntimeCheckMissingOutputTests(unittest.TestCase):
     def test_missing_stdout_stops_before_runtime_check(self):
         python = ['runtime-check', '--language', 'python']

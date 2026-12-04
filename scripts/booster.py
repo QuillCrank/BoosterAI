@@ -901,6 +901,30 @@ def runtime_check(language, observed_version=None, requested_version=None):
             'runtime_changed': False, 'product_acceptance_verified': False}
 
 
+def _runtime_output_unavailable():
+    diagnostic = sys.stderr
+    if diagnostic is not None:
+        try:
+            diagnostic.write('runtime-check output unavailable\n')
+        except (OSError, ValueError):
+            pass
+    return 1
+
+
+def _write_runtime_report(report, status, *, indent=None):
+    """Check a runtime JSON write without flushing or closing caller streams."""
+    output = sys.stdout
+    if output is None:
+        return _runtime_output_unavailable()
+    text = json.dumps(report, indent=indent) + '\n'
+    try:
+        if output.write(text) == len(text):
+            return status
+    except (OSError, ValueError):
+        pass
+    return _runtime_output_unavailable()
+
+
 class _BoosterSubcommandParser(argparse.ArgumentParser):
     """Apply opt-in help diagnostics to the selected subcommand."""
 
@@ -1028,13 +1052,7 @@ def main():
             if len(set(languages)) > 1:
                 runtime.error('conflicting --language values')
             if sys.stdout is None:
-                diagnostic = sys.stderr
-                if diagnostic is not None:
-                    try:
-                        diagnostic.write('runtime-check output unavailable\n')
-                    except (OSError, ValueError):
-                        pass
-                return 1
+                return _runtime_output_unavailable()
             result = runtime_check(languages[0], observed_version, requested_version)
         elif args.command == 'schema-status':
             roots = args.root
@@ -1073,8 +1091,10 @@ def main():
             result = validate(plan)
         else:
             result = collect(args.root, args.manifest, args.owner, args.command == 'gc-apply')
+        if args.command == 'runtime-check':
+            return _write_runtime_report(result, 0 if result['valid'] else 1, indent=2)
         print(json.dumps(result, indent=2))
-        return 1 if args.command == 'runtime-check' and not result['valid'] else 0
+        return 0
     except (ValueError, OSError, KeyError, TypeError) as error:
         result = {'error': str(error)}
         if args.command == 'gc-apply':
@@ -1084,6 +1104,8 @@ def main():
                 first = first.__context__
             if first is not error:
                 result.update({'first_error_type': type(first).__name__, 'first_error': str(first)})
+        if args.command == 'runtime-check':
+            return _write_runtime_report(result, 1)
         print(json.dumps(result))
         return 1
 
