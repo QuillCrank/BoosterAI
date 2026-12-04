@@ -807,6 +807,31 @@ class FlowCardsOutputTests(unittest.TestCase):
                     self.assertEqual(errors.getvalue(), expected_error)
 
 
+    def test_embedded_uses_canonical_program_name_with_aliased_argv(self):
+        program = "flow_cards_f930b1a6.py"
+        for argv, expected in ((["--help"], 0), (["invalid-mode"], 2), ([], 2)):
+            with self.subTest(argv=argv):
+                with (
+                    patch.object(sys, "argv", ["caller-flow-alias.py", *argv]),
+                    patch.object(sys, "stdin", None),
+                    patch.object(sys, "stdout", io.StringIO()) as output,
+                    patch.object(sys, "stderr", io.StringIO()) as errors,
+                    patch.object(json, "loads", side_effect=AssertionError) as decode,
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    flow.main()
+                self.assertEqual(stop.exception.code, expected)
+                usage = output.getvalue() if expected == 0 else errors.getvalue()
+                self.assertTrue(usage.startswith(f"usage: {program} "))
+                self.assertNotIn("caller-flow-alias.py", usage)
+                self.assertFalse(output.closed or errors.closed)
+                if expected == 0:
+                    self.assertEqual(errors.getvalue(), "")
+                else:
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertIn(f"{program}: error:", usage)
+                decode.assert_not_called()
+
     def test_help_uses_stderr_when_stdout_is_none(self):
         script = str(ROOT / "scripts/flow_cards_f930b1a6.py")
         for entry in ("imported", "runpy"):

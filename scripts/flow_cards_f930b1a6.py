@@ -276,7 +276,11 @@ def main(argv=None, *, _owned_stdout=None, _standalone=False):
     Return JSON with exit 0 on success or 2 on invalid input. Source text and
     task descriptions are never written to files or executed.
     """
-    parser = _FlowCardsArgumentParser(description=__doc__, owned_stdout=_owned_stdout)
+    parser = _FlowCardsArgumentParser(
+        prog=None if _standalone else "flow_cards_f930b1a6.py",
+        description=__doc__,
+        owned_stdout=_owned_stdout,
+    )
     parser.add_argument("mode", choices=("drafts", "audit", "preview", "bind"))
     args = parser.parse_args(argv)
     try:
