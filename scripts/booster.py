@@ -906,6 +906,7 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
 
     _fixed_schema_help = False
     _fixed_validate_help = False
+    _fixed_later_self_check = False
 
     def parse_known_args(self, args=None, namespace=None):
         if self._fixed_validate_help:
@@ -930,9 +931,20 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
                     break
                 if option.startswith('-h') and option[2:].strip('h'):
                     args[index] = '--help=' + option[2:].removeprefix('=')
+        if self._fixed_later_self_check:
+            args = list(sys.argv[1:] if args is None else args)
+            for index, option in enumerate(args):
+                if option == '--':
+                    break
+                if option.startswith('-h') and not option.startswith('-h=') and option[2:].strip('h'):
+                    args[index] = '-h=' + option[2:]
+
         try:
             return super().parse_known_args(args, namespace)
         except argparse.ArgumentError as error:
+            if self._fixed_later_self_check:
+                self.error('argument --root: expected one argument' if error.argument_name == '--root'
+                           else 'invalid arguments. Use --help for usage.')
             if not self._fixed_schema_help:
                 raise
             self.error(
@@ -963,9 +975,11 @@ def main():
     workspace.add_argument('--records-existing', action='append')
     workspace.add_argument('--create-records', action='store_true')
     workspace.add_argument('--schema')
+    direct_self_check = sys.argv[1:2] == ['self-check']
     self_check_parser = sub.add_parser(
         'self-check', allow_abbrev=False, exit_on_error=False, add_help=False,
     )
+    self_check_parser._fixed_later_self_check = not direct_self_check
     self_check_parser.add_argument('-h', '--help', action='store_true',
                                    help='show this help message and exit')
     self_check_parser.add_argument('--root', action='append')
@@ -974,7 +988,7 @@ def main():
         child.add_argument('--root', required=True)
         child.add_argument('--manifest', required=True, help='root-relative JSON path')
         child.add_argument('--owner', required=True)
-    if sys.argv[1:2] == ['self-check']:
+    if direct_self_check:
         try:
             args, unknown = self_check_parser.parse_known_args(sys.argv[2:])
         except argparse.ArgumentError:
@@ -988,7 +1002,9 @@ def main():
     else:
         args, unknown = parser.parse_known_args()
         if unknown:
-            selected = {'validate': validate_parser, 'runtime-check': runtime}.get(args.command)
+            selected = {
+                'validate': validate_parser, 'runtime-check': runtime, 'self-check': self_check_parser,
+            }.get(args.command)
             if selected is not None:
                 selected.error('unrecognized arguments. Use --help for usage.')
             parser.error(argparse._('unrecognized arguments: %s') % ' '.join(unknown))

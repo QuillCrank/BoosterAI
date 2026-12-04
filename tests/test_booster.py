@@ -1235,6 +1235,40 @@ class SelfCheckRootCliTests(unittest.TestCase):
                 self.assertNotIn(first, output)
                 self.assertNotIn(second, output)
 
+    def test_later_selected_self_check_redacts_arguments_before_dispatch(self):
+        marker = 'sample'
+        invalid = 'invalid arguments. Use --help for usage.'
+        unknown = 'unrecognized arguments. Use --help for usage.'
+        required = 'argument --root: expected one argument'
+        options = (
+            (['-h' + marker], invalid),
+            (['-hh' + marker], invalid),
+            (['-h=' + marker], invalid),
+            (['--help=' + marker], invalid),
+            (['--unexpected=' + marker], unknown),
+            ([marker], unknown),
+            (['--', '-h' + marker], unknown),
+            (['--root', '-h' + marker], required),
+        )
+        cases = [(['--unused', 'self-check', *args], expected) for args, expected in options]
+        cases.append((['--unused=' + marker, 'self-check', '--root=.'], unknown))
+        for operands, expected in cases:
+            with (
+                self.subTest(operands=operands),
+                patch.object(sys, 'argv', ['booster.py', *operands]),
+                patch.object(b, 'self_check') as check,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                b.main()
+            check.assert_not_called()
+            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            diagnostic = stderr.getvalue()
+            self.assertEqual(diagnostic.splitlines()[-1], 'booster.py self-check: error: ' + expected)
+            self.assertNotIn(marker, diagnostic)
+
     def test_abbreviated_or_unknown_options_stop_before_self_check(self):
         marker = 'synthetic-private-option'
         cases = (
