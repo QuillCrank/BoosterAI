@@ -23,11 +23,6 @@ INVALID = {
 DENIED = {**INVALID, 'error': 'access_denied'}
 
 
-class UndecodableBytes(bytes):
-    def decode(self, *args, **kwargs):
-        raise AssertionError('oversized review bytes were decoded')
-
-
 class ContributionReviewReadLimitTest(unittest.TestCase):
     def review_path(self, size, stream=None):
         """Build file and descriptor metadata for a memory-only review."""
@@ -76,16 +71,24 @@ class ContributionReviewReadLimitTest(unittest.TestCase):
         self.assertIs(result['pr_created'], False)
 
     def test_first_excess_after_stat_stops_before_decode_or_parse(self):
+        class DecodeTripwire(bytearray):
+            def decode(self, *args, **kwargs):
+                raise AssertionError('review accumulator was decoded')
+
         payload = b'{}' + b' ' * (LIMIT + 30)
         with BytesIO(payload) as buffer:
-            stream = Mock()
-            stream.read.side_effect = lambda size: UndecodableBytes(buffer.read(size))
+            stream = Mock(wraps=buffer)
             path = self.review_path(LIMIT, stream)
             with (
+                patch.object(preflight, 'bytearray', DecodeTripwire, create=True),
                 patch.object(preflight.json, 'loads') as parse,
                 patch.object(preflight, 'evaluate') as evaluate,
             ):
                 self.assertEqual(self.run_review(path), (1, INVALID))
+                with BytesIO(b'{}') as control:
+                    control_path = self.review_path(2, Mock(wraps=control))
+                    with self.assertRaisesRegex(AssertionError, '^review accumulator was decoded$'):
+                        self.run_review(control_path)
             parse.assert_not_called()
             evaluate.assert_not_called()
             path.open.assert_called_once_with('rb', buffering=0)
