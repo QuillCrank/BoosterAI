@@ -1311,7 +1311,7 @@ def _project_index_kind(value):
 
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(prog='project_tools.py', description=__doc__)
     sub=parser.add_subparsers(dest='command', required=True,
                              parser_class=_ProjectToolsSubcommandParser)
     log=sub.add_parser('log');log.add_argument('--root',required=True);log.add_argument('--summary',required=True);log.add_argument('--status',choices=['work','verified','blocked'],default='work');log.add_argument('--evidence')

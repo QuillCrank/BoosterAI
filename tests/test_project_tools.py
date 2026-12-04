@@ -337,6 +337,26 @@ class DailyLogPreconditionTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), '')
 
 
+class ProjectToolsParserTests(unittest.TestCase):
+    def test_embedded_program_name_is_stable_for_index_diagnostics(self):
+        with (
+            patch.object(sys, 'argv', ['private-wrapper.py', 'search-project-index']),
+            patch.object(sys, 'orig_argv', ['python', '-m', 'private-driver']),
+            patch.object(p, 'search_project_index') as search,
+            redirect_stdout(StringIO()) as stdout,
+            redirect_stderr(StringIO()) as stderr,
+        ):
+            with self.assertRaises(SystemExit) as error:
+                p.main()
+        self.assertEqual(error.exception.code, 2)
+        search.assert_not_called()
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertTrue(stderr.getvalue().startswith('usage: project_tools.py search-project-index'))
+        self.assertTrue(stderr.getvalue().endswith(
+            'project_tools.py search-project-index: error: the following arguments are required: --root\n'))
+        self.assertNotIn('private-', stderr.getvalue())
+
+
 class ProjectToolsTests(unittest.TestCase):
     def setUp(self):
         self.project=workspace(self)
