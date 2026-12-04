@@ -145,7 +145,9 @@ def assess(request, *, now):
         return ("QUOTA_HOLD" if checkpointed else "CHECKPOINT_REQUIRED"), None
     if threatened - covered:
         return unknown, None
-    due = {m for m in threatened if windows[m][0] >= RESET_USED[m]}
+    due = {minutes for minutes, threshold in RESET_USED.items()
+           if minutes in covered and windows[minutes] is not None
+           and windows[minutes][0] >= threshold}
     if due:
         if authority.get("assistantAllowed") is False or authority.get("customerApproved") is False:
             return "RESET_PERMISSION_REQUIRED", None

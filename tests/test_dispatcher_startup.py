@@ -86,6 +86,35 @@ class DispatcherStartupTests(unittest.TestCase):
                 self.assertEqual(self.run_entry('quota-check', event=event), {'status': status})
         self.assertFalse((self.project / '_boosterAI').exists())
 
+    def test_quota_reset_checks_covered_active_windows_independently(self):
+        event = self.quota_event()
+        observation = event['observation']
+        result = observation['result']
+        bucket = result['rateLimitsByLimitId']['codex']
+        credit = 'synthetic-approved-offer'
+        result['rateLimitResetCredits'] = {'availableCount': 1, 'credits': [
+            {'id': credit, 'resetType': 'codexRateLimits', 'status': 'available', 'expiresAt': None}]}
+        observation['resetAuthority'] = {
+            'coverageByCreditId': {credit: [300]}, 'approvedCreditId': credit,
+            'assistantAllowed': True, 'customerApproved': True, 'accountReceipt': 'clear',
+            'accountWideExecutor': 'synthetic-executor', 'accountStore': 'synthetic-store',
+        }
+        bucket['secondary']['usedPercent'] = 96
+        bucket['primary']['usedPercent'] = 96
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_CANDIDATE'})
+        bucket['primary']['usedPercent'] = 95.99
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_CLEAR'})
+        bucket['primary']['usedPercent'] = 96
+        observation['resetAuthority']['coverageByCreditId'][credit] = [10080]
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_CLEAR'})
+        bucket['secondary']['usedPercent'] = 98
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_CANDIDATE'})
+        observation['resetAuthority']['coverageByCreditId'][credit] = [10080, 300]
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_CANDIDATE'})
+        observation['resetAuthority']['approvedCreditId'] = 'different-offer'
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_PERMISSION_REQUIRED'})
+        self.assertFalse((self.project / '_boosterAI').exists())
+
     def test_quota_weekly_only_can_resume_and_short_window_is_fallback(self):
         event = self.quota_event()
         event['checkpointed'] = True
