@@ -425,7 +425,7 @@ class _TaskCardsArgumentParser(argparse.ArgumentParser):
             self.exit(1)
 
 
-def main(argv=None, *, _owned_stdout=None):
+def main(argv=None, *, _owned_stdout=None, _standalone=False):
     """Handle a bounded JSON request through the real, non-executing CLI.
 
     ``generate`` reads a UTF-8 source object from stdin; ``validate`` reads an object
@@ -444,6 +444,8 @@ def main(argv=None, *, _owned_stdout=None):
                    if error.argument_name == "mode" else str(error))
         parser.error(message)
     try:
+        if _standalone and sys.stdin is None:
+            raise ValueError("unable to read stdin")
         # Count decoded characters without folding CRLF or decoding past the limit.
         decoder = codecs.getincrementaldecoder("utf-8")()
         stream = sys.stdin.buffer
@@ -451,7 +453,12 @@ def main(argv=None, *, _owned_stdout=None):
         chunks = []
         try:
             while remaining:
-                data = stream.read(min(remaining, _STDIN_READ_BYTES))
+                try:
+                    data = stream.read(min(remaining, _STDIN_READ_BYTES))
+                except ValueError as error:
+                    if isinstance(error, UnicodeDecodeError) or not getattr(stream, "closed", False):
+                        raise
+                    raise ValueError("unable to read stdin") from None
                 chunk = decoder.decode(data, final=not data)
                 chunks.append(chunk)
                 remaining -= len(chunk)
@@ -485,4 +492,6 @@ def main(argv=None, *, _owned_stdout=None):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(_owned_stdout=sys.__stdout__))
+    # Direct scripts have a loader and no module spec. runpy embeds the entry.
+    standalone = __spec__ is None and __loader__ is not None
+    raise SystemExit(main(_owned_stdout=sys.__stdout__, _standalone=standalone))

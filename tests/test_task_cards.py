@@ -10,7 +10,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import repo_temp
 
@@ -781,6 +781,55 @@ class TaskCardStdinTests(unittest.TestCase):
                     self.assertGreater(len(rendered), 1)
                     self.assertEqual(output.getvalue(), rendered[:-1] if short else "")
                     self.assertEqual(errors.getvalue(), "task card output unavailable\n")
+
+    def test_direct_entry_reports_missing_stdin_without_decoding(self):
+        script = ROOT / "scripts/task_cards_a61e2c97.py"
+        for mode in ("generate", "validate"):
+            with self.subTest(mode=mode):
+                spec = importlib.util.spec_from_file_location("__main__", script)
+                module = importlib.util.module_from_spec(spec)
+                module.__spec__ = None  # Direct script metadata, with the real file loader.
+                with (
+                    patch.object(sys, "argv", [str(script), mode]),
+                    patch.object(sys, "stdin", None),
+                    patch.object(sys, "stdout", io.StringIO()) as output,
+                    patch.object(sys, "stderr", io.StringIO()) as errors,
+                    patch.object(cards.codecs, "getincrementaldecoder", side_effect=AssertionError) as decoder,
+                    patch.object(json, "loads", side_effect=AssertionError) as decode,
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    spec.loader.exec_module(module)
+                self.assertEqual(stop.exception.code, 2)
+                self.assertEqual(output.getvalue(), '{"valid": false, "error": "unable to read stdin"}\n')
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(output.closed or errors.closed)
+                decoder.assert_not_called()
+                decode.assert_not_called()
+
+    def test_closed_binary_input_reports_fixed_error_before_decode(self):
+        for mode in ("generate", "validate"):
+            with self.subTest(mode=mode):
+                stream = io.BytesIO()
+                stream.close()
+                decoder = Mock()
+                decoder.decode.side_effect = AssertionError
+                with (
+                    patch.object(sys, "stdin", SimpleNamespace(buffer=stream)),
+                    patch.object(sys, "stdout", io.StringIO()) as output,
+                    patch.object(sys, "stderr", io.StringIO()) as errors,
+                    patch.object(cards.codecs, "getincrementaldecoder", return_value=lambda: decoder),
+                    patch.object(json, "loads", side_effect=AssertionError) as decode,
+                    patch.object(cards, "generate_cards", side_effect=AssertionError) as generate,
+                    patch.object(cards, "validate_cards", side_effect=AssertionError) as validate,
+                ):
+                    self.assertEqual(cards.main([mode]), 2)
+                self.assertEqual(output.getvalue(), '{"valid": false, "error": "unable to read stdin"}\n')
+                self.assertEqual(errors.getvalue(), "")
+                self.assertFalse(output.closed or errors.closed)
+                decoder.decode.assert_not_called()
+                decode.assert_not_called()
+                generate.assert_not_called()
+                validate.assert_not_called()
 
     def test_standalone_preserves_primary_failure_when_diagnostic_closes(self):
         script = str(ROOT / "scripts/task_cards_a61e2c97.py")
