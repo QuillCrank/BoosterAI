@@ -961,7 +961,13 @@ def main(argv=None):
                                  help='honor an exact STOP line on this process stdin')
         if name == 'reconcile':
             command.add_argument('--effects-reviewed', action='store_true')
-    args = parser.parse_args(argv)
+    args, unknown = parser.parse_known_args(argv)
+    if unknown:
+        first = unknown[0]
+        if (args.command == 'preflight' and first != '--'
+                and check._parse_optional(first) is None):
+            check.error('unexpected positional arguments. Use --help for usage.')
+        parser.error(argparse._('unrecognized arguments: %s') % ' '.join(unknown))
     if args.command == 'start':
         for budget, default in (('max_attempts', 3), ('timeout', 60), ('max_elapsed', 3600)):
             values = getattr(args, budget)

@@ -15,6 +15,33 @@ h = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(h)
 
 
+class HarnessSelectorCLI(unittest.TestCase):
+    def test_preflight_rejects_unexpected_positional_arguments_without_echo(self):
+        argv = ['--root', 'project', '--source', 'plan.json', 'preflight']
+        value = 'synthetic-preflight-operand'
+        for extra in ([value], [value, '--other'], ['-'], [''],
+                      ['-271828'], ['-.61803'], ['- synthetic-positional']):
+            with (
+                self.subTest(extra=extra),
+                patch.object(h, 'preflight', side_effect=AssertionError) as dispatch,
+                patch.object(h._CORE, '_path', side_effect=AssertionError) as read_path,
+                patch.object(h._STATE, '_read_snapshot', side_effect=AssertionError) as read_state,
+                patch('sys.stdout', new_callable=io.StringIO) as stdout,
+                patch('sys.stderr', new_callable=io.StringIO) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as caught:
+                    h.main([*argv, *extra])
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                if len(extra[0]) > 1:
+                    self.assertNotIn(extra[0], stderr.getvalue())
+                self.assertTrue(stderr.getvalue().endswith(
+                    'preflight: error: unexpected positional arguments. Use --help for usage.\n'))
+                dispatch.assert_not_called()
+                read_path.assert_not_called()
+                read_state.assert_not_called()
+
+
 @unittest.skipUnless(sys.version_info.releaselevel == 'final', 'preflight rejects preview interpreters')
 class CombinedPreflight(unittest.TestCase):
     def setUp(self):
