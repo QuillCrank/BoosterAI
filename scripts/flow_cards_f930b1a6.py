@@ -331,8 +331,28 @@ def main(argv=None, *, _owned_stdout=None, _standalone=False):
     return status
 
 
+def _standalone_entry():
+    """Recognize direct files and CPython's module or directory launcher."""
+    if __loader__ is None:
+        return False
+    if globals().get("__spec__") is None:
+        return True
+
+    runpy = sys.modules.get("runpy")
+    getframe = getattr(sys, "_getframe", None)
+    if runpy is None or getframe is None:
+        return False
+    # The launcher calls _run_code directly. Embedded runpy adds its own frame.
+    runner = getframe(1).f_back
+    if runner is None or runner.f_back is None:
+        return False
+    run_code = getattr(runpy, "_run_code", None)
+    launch = getattr(runpy, "_run_module_as_main", None)
+    return (runner.f_code is getattr(run_code, "__code__", None)
+            and runner.f_back.f_code is getattr(launch, "__code__", None))
+
+
 if __name__ == "__main__":
-    # runpy.run_path on a script uses __main__ without a script loader.
-    standalone = __loader__ is not None
+    standalone = _standalone_entry()
     owned_stdout = sys.__stdout__ if standalone else None
     raise SystemExit(main(_owned_stdout=owned_stdout, _standalone=standalone))

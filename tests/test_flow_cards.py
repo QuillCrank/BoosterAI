@@ -593,6 +593,7 @@ class FlowCardsOutputTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 spec = importlib.util.spec_from_file_location("__main__", script)
                 module = importlib.util.module_from_spec(spec)
+                module.__spec__ = None  # Match a direct file launch.
                 with (
                     patch.object(sys, "argv", [script, mode]),
                     patch.object(sys, "stdin", None),
@@ -627,7 +628,9 @@ class FlowCardsOutputTests(unittest.TestCase):
                             with self.assertRaises(SystemExit) as caught:
                                 if entry == "direct":
                                     spec = importlib.util.spec_from_file_location("__main__", script)
-                                    spec.loader.exec_module(importlib.util.module_from_spec(spec))
+                                    module = importlib.util.module_from_spec(spec)
+                                    module.__spec__ = None  # Match a direct file launch.
+                                    spec.loader.exec_module(module)
                                 else:
                                     runpy.run_path(script, run_name="__main__")
                             status = caught.exception.code
@@ -639,6 +642,122 @@ class FlowCardsOutputTests(unittest.TestCase):
                         self.assertEqual(errors.getvalue(), "")
                     self.assertFalse(errors.closed)
 
+
+    def test_caller_loader_without_module_spec_retains_standalone_input(self):
+        import builtins
+
+        script = ROOT / "scripts/flow_cards_f930b1a6.py"
+        for builtin_metadata in (False, True):
+            with self.subTest(builtin_metadata=builtin_metadata):
+                caller_builtins = vars(builtins).copy()
+                if not builtin_metadata:
+                    caller_builtins.pop("__spec__", None)
+                namespace = {
+                    "__name__": "__main__", "__file__": str(script),
+                    "__loader__": object(), "__builtins__": caller_builtins,
+                }
+                output, errors = io.StringIO(), io.StringIO()
+                with (
+                    patch.object(sys, "argv", [str(script), "preview"]),
+                    patch.object(sys, "stdin", None),
+                    patch.object(sys, "stdout", output),
+                    patch.object(sys, "__stdout__", output),
+                    patch.object(sys, "stderr", errors),
+                    patch.object(output, "flush") as flushed,
+                    patch.object(json, "loads", side_effect=AssertionError) as decode,
+                    self.assertRaises(SystemExit) as stopped,
+                ):
+                    exec(compile(script.read_bytes(), str(script), "exec"), namespace)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertEqual(output.getvalue(), '{"valid": false, "error": "unable to read stdin"}\n')
+                self.assertEqual(errors.getvalue(), "")
+                self.assertNotIn("__spec__", namespace)
+                self.assertFalse(output.closed or errors.closed)
+                flushed.assert_called_once()
+                decode.assert_not_called()
+
+    def _stage_runpy_directory(self):
+        directory = repo_temp.workspace(self)
+        scripts = ROOT / "scripts"
+        entry = scripts / "flow_cards_f930b1a6.py"
+        (directory / "__main__.py").write_bytes(entry.read_bytes())
+        for name in ("flow_schema_42d8e671.py", "task_cards_a61e2c97.py", "continuity_plan_64e9b1c2.py"):
+            (directory / name).write_bytes((scripts / name).read_bytes())
+        return directory
+
+    def test_runpy_directory_keeps_caller_stream_custody(self):
+        directory = self._stage_runpy_directory()
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            patch.object(sys, "argv", [str(directory), "--help"]),
+            patch.object(sys, "stdin", None),
+            patch.object(sys, "stdout", output),
+            patch.object(sys, "__stdout__", output),
+            patch.object(sys, "stderr", errors),
+            patch.object(output, "write", return_value=0) as written,
+            patch.object(output, "close") as closed,
+            patch.object(output, "flush") as flushed,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            runpy.run_path(str(directory), run_name="__main__")
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertEqual(errors.getvalue(), "flow card output unavailable\n")
+        written.assert_called_once()
+        closed.assert_not_called()
+        flushed.assert_not_called()
+        self.assertFalse(output.closed or errors.closed)
+
+        with (
+            patch.object(sys, "argv", [str(directory), "preview"]),
+            patch.object(sys, "stdin", None),
+            patch.object(sys, "stdout", output),
+            patch.object(sys, "__stdout__", output),
+            patch.object(json, "loads", side_effect=AssertionError) as decode,
+            self.assertRaises(AttributeError),
+        ):
+            runpy.run_path(str(directory), run_name="__main__")
+        decode.assert_not_called()
+        self.assertEqual(output.getvalue(), "")
+
+    def test_cpython_launcher_preserves_directory_and_module_stream_custody(self):
+        from types import ModuleType
+
+        directory = self._stage_runpy_directory()
+        launches = ((directory, "__main__", False),
+                    (ROOT / "scripts", "flow_cards_f930b1a6", True))
+        for root, module, alter_argv in launches:
+            for mode, short in (("--help", False), ("--help", True), ("preview", False)):
+                with self.subTest(module=module, mode=mode, short=short):
+                    output, errors = io.StringIO(), io.StringIO()
+                    original_write = output.write
+                    with (
+                        patch.dict(sys.modules, {"__main__": ModuleType("__main__")}),
+                        patch.object(sys, "path", [str(root), *sys.path]),
+                        patch.object(sys, "argv", [str(root), mode]),
+                        patch.object(sys, "stdin", None),
+                        patch.object(sys, "stdout", output),
+                        patch.object(sys, "__stdout__", output),
+                        patch.object(sys, "stderr", errors),
+                        patch.object(output, "write", return_value=0) if short else
+                        patch.object(output, "write", wraps=original_write),
+                        patch.object(output, "flush") as flushed,
+                        patch.object(output, "close") as closed,
+                        self.assertRaises(SystemExit) as stopped,
+                    ):
+                        runpy._run_module_as_main(module, alter_argv=alter_argv)
+                    if short:
+                        self.assertEqual(stopped.exception.code, 1)
+                        self.assertEqual(errors.getvalue(), "flow card output unavailable\n")
+                        closed.assert_called_once()
+                        flushed.assert_not_called()
+                    else:
+                        expected = 2 if mode == "preview" else 0
+                        self.assertEqual(stopped.exception.code, expected)
+                        self.assertEqual(errors.getvalue(), "")
+                        self.assertTrue(output.getvalue().startswith(
+                            '{"valid": false, "error": "unable to read stdin"}' if expected else "usage:"))
+                        closed.assert_not_called()
+                        flushed.assert_called_once()
 
     def test_embedded_and_runpy_preserve_borrowed_streams(self):
         raw = SYNTHETIC_DOCUMENT.encode("utf-8")
