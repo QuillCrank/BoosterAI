@@ -966,7 +966,8 @@ def main():
     runtime.add_argument('--observed-version', action='append')
     runtime.add_argument('--requested-version', action='append',
                          help='Only for the user\'s explicit version request')
-    sub.add_parser('partials-init').add_argument('--root', required=True)
+    partials = sub.add_parser('partials-init')
+    partials.add_argument('--root', required=True)
     schema_status_parser = sub.add_parser('schema-status', exit_on_error=False)
     schema_status_parser._fixed_schema_help = True
     schema_status_parser.add_argument('--root', required=True, action='append')
@@ -1005,6 +1006,7 @@ def main():
             selected = {
                 'validate': validate_parser, 'runtime-check': runtime, 'self-check': self_check_parser,
                 'schema-status': schema_status_parser,
+                'partials-init': partials,
                 'workspace-init': workspace,
             }.get(args.command)
             if selected is not None:

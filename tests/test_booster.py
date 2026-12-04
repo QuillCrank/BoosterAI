@@ -1917,6 +1917,38 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout);self.assertTrue(json.loads(result.stdout)['valid'])
 
 
+class PartialsInitRootCliTests(unittest.TestCase):
+    def test_selected_partials_init_redacts_remaining_arguments(self):
+        operand = 'opaque-partials-operand'
+        root = ['--root', 'selected-project']
+        cases = (
+            ([], [operand]),
+            ([], [f'--unexpected={operand}']),
+            ([], ['--', operand]),
+            ([f'--unexpected-root={operand}'], []),
+            (['--unexpected-root'], [operand]),
+            (['--unexpected-root'], [f'--unexpected={operand}']),
+        )
+        for prefix, remaining in cases:
+            with (
+                self.subTest(prefix=prefix, remaining=remaining),
+                patch.object(sys, 'argv', ['booster.py', *prefix, 'partials-init', *root, *remaining]),
+                patch.object(b, 'partials_init') as initialize,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as error:
+                    b.main()
+                initialize.assert_not_called()
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertTrue(stderr.getvalue().startswith('usage: booster.py partials-init '))
+                self.assertTrue(stderr.getvalue().endswith(
+                    'booster.py partials-init: error: unrecognized arguments. Use --help for usage.\n'
+                ))
+                self.assertNotIn(operand, stderr.getvalue())
+
+
 class PartialsInitPathKindCliTests(unittest.TestCase):
     def test_non_directory_partials_path_stops_before_writes(self):
         root = Path('selected-project')
