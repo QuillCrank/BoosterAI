@@ -1538,6 +1538,40 @@ class SelfCheckRootCliTests(unittest.TestCase):
 
 
 class InitializerHelpCliTests(unittest.TestCase):
+    def test_exact_root_commands_reject_abbreviations_and_attached_help(self):
+        marker = 'neutral-option-value'
+        root = ['--root', 'selected-project']
+        missing_root = 'the following arguments are required: --root'
+        leftovers = 'unrecognized arguments. Use --help for usage.'
+        help_value = 'help option does not accept a value'
+        cases = [
+            (['--r', marker], missing_root),
+            ([f'--ro={marker}'], missing_root),
+            (['--roo=--'], missing_root),
+            ([*root, '--hel'], leftovers),
+        ]
+        cases.extend(
+            ([*root, option + '=' + value], help_value)
+            for option in ('--h', '--he', '--hel', '--help') for value in (marker, '')
+        )
+        for command, handler in (('schema-status', 'schema_status'), ('partials-init', 'partials_init')):
+            for prefix in ([], ['--unused-root-option']):
+                for flags, diagnostic in cases:
+                    with (
+                        self.subTest(command=command, prefix=prefix, flags=flags),
+                        patch.object(sys, 'argv', ['booster.py', *prefix, command, *flags]),
+                        patch.object(b, handler, side_effect=AssertionError) as dispatch,
+                        redirect_stdout(io.StringIO()) as stdout,
+                        redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as error,
+                    ):
+                        b.main()
+                    dispatch.assert_not_called()
+                    self.assertEqual(error.exception.code, 2)
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertTrue(stderr.getvalue().endswith(f'booster.py {command}: error: {diagnostic}\n'))
+                    self.assertNotIn(marker, stderr.getvalue())
+
     def test_selected_initializers_refuse_attached_help_before_dispatch(self):
         value = 'opaque-help-operand'
         flags = (f'--help={value}', f'--hel={value}', f'-h{value}', f'-h={value}',
@@ -1722,7 +1756,7 @@ class SchemaStatusRootCliTests(unittest.TestCase):
 
     def test_equals_bound_double_dash_is_forwarded_as_literal_schema_root(self):
         report = {'acceptance_verified': False}
-        for option in ('--root=--', '--roo=--'):
+        for option in ('--root=--', '--root=--hel=literal-root'):
             with (
                 self.subTest(option=option),
                 patch.object(sys, 'argv', ['booster.py', 'schema-status', option]),
@@ -1731,7 +1765,7 @@ class SchemaStatusRootCliTests(unittest.TestCase):
                 redirect_stderr(io.StringIO()) as stderr,
             ):
                 self.assertEqual(b.main(), 0)
-            check.assert_called_once_with('--')
+            check.assert_called_once_with(option.split('=', 1)[1])
             self.assertEqual(json.loads(stdout.getvalue()), report)
             self.assertEqual(stderr.getvalue(), '')
 
@@ -2244,6 +2278,21 @@ class CollectorTests(unittest.TestCase):
 
 
 class PartialsInitRootCliTests(unittest.TestCase):
+    def test_equals_bound_partials_root_is_forwarded_literally(self):
+        report = {'initializer': 'mock-only'}
+        for root in ('--', '--hel=literal-root'):
+            with (
+                self.subTest(root=root),
+                patch.object(sys, 'argv', ['booster.py', 'partials-init', f'--root={root}']),
+                patch.object(b, 'partials_init', return_value=report) as initialize,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 0)
+            initialize.assert_called_once_with(root)
+            self.assertEqual(json.loads(stdout.getvalue()), report)
+            self.assertEqual(stderr.getvalue(), '')
+
     def test_selected_partials_init_redacts_remaining_arguments(self):
         operand = 'opaque-partials-operand'
         root = ['--root', 'selected-project']

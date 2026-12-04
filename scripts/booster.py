@@ -1014,11 +1014,13 @@ def main(*, _owns_stdout=False):
     runtime.add_argument('--observed-version', action='append')
     runtime.add_argument('--requested-version', action='append',
                          help='Only for the user\'s explicit version request')
-    partials = sub.add_parser('partials-init', exit_on_error=False)
+    partials = sub.add_parser('partials-init', allow_abbrev=False, exit_on_error=False)
     partials._fixed_help_diagnostics = True
+    partials._fixed_attached_long_help = True
     partials.add_argument('--root', required=True)
-    schema_status_parser = sub.add_parser('schema-status', exit_on_error=False)
+    schema_status_parser = sub.add_parser('schema-status', allow_abbrev=False, exit_on_error=False)
     schema_status_parser._fixed_help_diagnostics = True
+    schema_status_parser._fixed_attached_long_help = True
     schema_status_parser.add_argument('--root', required=True, action='append')
     workspace = sub.add_parser('workspace-init', allow_abbrev=False, exit_on_error=False)
     workspace._fixed_help_diagnostics = True
@@ -1096,7 +1098,8 @@ def main(*, _owns_stdout=False):
             result = workspace_init(args.root, selectors[0] if selectors else None,
                                     args.create_records, args.schema)
         elif args.command == 'partials-init':
-            result = partials_init(args.root)
+            # Older argparse can report --root=-- as an empty list.
+            result = partials_init('--' if args.root == [] else args.root)
         elif args.command == 'self-check':
             roots = args.root
             if roots is not None and (len(roots) != 1 or not roots[0].strip()):
