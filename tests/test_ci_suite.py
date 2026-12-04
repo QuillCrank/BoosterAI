@@ -117,6 +117,37 @@ class CIUnknownArgumentTests(unittest.TestCase):
                 for probe in (workspace_probe, find, prepare, launch, select):
                     probe.assert_not_called()
 
+    def test_value_free_options_reject_attached_values_without_echo(self):
+        """Reject attached values without probing or launching a Python runtime."""
+        version = '%d.%d' % ci.sys.version_info[:2]
+        marker = 'controlled-private-value'
+        for option, name in (('--execute=' + marker, '--execute'),
+                             ('--help=' + marker, '-h/--help'),
+                             ('-h=' + marker, '-h/--help'),
+                             ('-h' + marker, '-h/--help'),
+                             ('-hh' + marker, '-h/--help')):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(option=option),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+                patch.object(ci.sys, 'argv', ['ci_suite', '--python', version, option]),
+                patch.object(ci, 'test_workspace', side_effect=AssertionError) as workspace_probe,
+                patch.object(ci, 'find_interpreter', side_effect=AssertionError) as find,
+                patch.object(ci, 'prepare_official_python_310', side_effect=AssertionError) as prepare,
+                patch.object(ci.subprocess, 'run', side_effect=AssertionError) as launch,
+                patch.object(ci, 'run_selected', side_effect=AssertionError) as select,
+            ):
+                with self.assertRaises(SystemExit) as result:
+                    ci.main()
+            self.assertEqual(result.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertEqual(stderr.getvalue().splitlines()[-1],
+                             f'ci_suite: error: argument {name}: does not take a value')
+            self.assertNotIn(marker, stderr.getvalue())
+            for probe in (workspace_probe, find, prepare, launch, select):
+                probe.assert_not_called()
+
 
 class CISelectionTests(unittest.TestCase):
     """Distinguish an empty selection, skipped outcomes and completed peers."""

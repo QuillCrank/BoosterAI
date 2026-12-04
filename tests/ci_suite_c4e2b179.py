@@ -304,10 +304,22 @@ def main():
     Missing runtimes fail explicitly unless the caller has opted into the
     fixed, pinned Windows/Python 3.10 CI-only download. No version is skipped.
     """
-    parser = _CIArgumentParser(description=__doc__)
+    parser = _CIArgumentParser(description=__doc__, exit_on_error=False)
     parser.add_argument("--python", required=True)
     parser.add_argument("--execute", action="store_true")
-    args, unknown = parser.parse_known_args()
+    arguments = sys.argv[1:]
+    # Prevent argparse from treating a short help option with a value as plain help.
+    for index, argument in enumerate(arguments):
+        if argument == "--":
+            break
+        if argument.startswith("-h") and argument[2:].strip("h"):
+            arguments[index] = "--help="
+    try:
+        args, unknown = parser.parse_known_args(arguments)
+    except argparse.ArgumentError as error:
+        if error.argument_name in ("--execute", "-h/--help"):
+            parser.error("argument " + error.argument_name + ": does not take a value")
+        parser.error(str(error))
     if unknown:
         parser.error("unrecognized arguments")
     try:
