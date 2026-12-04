@@ -1210,6 +1210,25 @@ class SchemaStatusRootCliTests(unittest.TestCase):
         self.assertEqual(json.loads(stdout.getvalue()), report)
         self.assertEqual(stderr.getvalue(), '')
 
+    def test_attached_help_values_stay_with_selected_schema_status(self):
+        for prefix in ([], ['--unknown-root-option']):
+            for option in ('--help=sample', '-h=sample', '-hsample', '--help=', '-h='):
+                with (
+                    self.subTest(prefix=prefix, option=option),
+                    patch.object(sys, 'argv', ['booster.py', *prefix, 'schema-status', option]),
+                    patch.object(b, 'schema_status') as check,
+                    redirect_stdout(io.StringIO()) as stdout,
+                    redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    with self.assertRaises(SystemExit) as error:
+                        b.main()
+                    self.assertEqual(error.exception.code, 2)
+                    check.assert_not_called()
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertEqual(stderr.getvalue(),
+                                     'usage: booster.py schema-status [-h] --root ROOT\n'
+                                     'booster.py schema-status: error: help option does not accept a value\n')
+
     def test_invalid_roots_stop_before_schema_status(self):
         first, second = 'first-private-root', 'second-private-root'
         cases = (

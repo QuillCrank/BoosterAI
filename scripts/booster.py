@@ -901,9 +901,35 @@ def runtime_check(language, observed_version=None, requested_version=None):
             'runtime_changed': False, 'product_acceptance_verified': False}
 
 
+class _BoosterSubcommandParser(argparse.ArgumentParser):
+    """Keep selected schema help diagnostics within the child parser."""
+
+    _fixed_schema_help = False
+
+    def parse_known_args(self, args=None, namespace=None):
+        if self._fixed_schema_help:
+            args = list(sys.argv[1:] if args is None else args)
+            for index, option in enumerate(args):
+                if option == '--':
+                    break
+                if option.startswith('-h') and option[2:].strip('h'):
+                    args[index] = '--help=' + option[2:].removeprefix('=')
+        try:
+            return super().parse_known_args(args, namespace)
+        except argparse.ArgumentError as error:
+            if not self._fixed_schema_help:
+                raise
+            self.error(
+                'help option does not accept a value'
+                if error.argument_name == '-h/--help'
+                else str(error)
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest='command', required=True)
+    sub = parser.add_subparsers(dest='command', required=True,
+                                parser_class=_BoosterSubcommandParser)
     sub.add_parser('validate').add_argument('plan')
     runtime = sub.add_parser('runtime-check')
     runtime.add_argument('--language', choices=('python', 'dotnet'), required=True, action='append')
@@ -911,7 +937,8 @@ def main():
     runtime.add_argument('--requested-version', action='append',
                          help='Only for the user\'s explicit version request')
     sub.add_parser('partials-init').add_argument('--root', required=True)
-    schema_status_parser = sub.add_parser('schema-status')
+    schema_status_parser = sub.add_parser('schema-status', exit_on_error=False)
+    schema_status_parser._fixed_schema_help = True
     schema_status_parser.add_argument('--root', required=True, action='append')
     workspace = sub.add_parser('workspace-init')
     workspace.add_argument('--root', required=True)
