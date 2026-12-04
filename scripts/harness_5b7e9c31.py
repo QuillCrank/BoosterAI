@@ -599,7 +599,7 @@ def _report(root, path, case):
         result = json.loads(raw.decode('utf-8'), object_pairs_hook=_CARDS._unique_object)
     except PermissionError:
         raise
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError, RecursionError):
         return None
     fields = {'format', 'case', 'tests_run', 'failures', 'errors', 'skipped',
               'expected_failures', 'unexpected_successes', 'success', 'access_denied'}

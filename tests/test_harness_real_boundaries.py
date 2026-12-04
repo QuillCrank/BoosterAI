@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from repo_temp import workspace
 
@@ -131,6 +132,29 @@ class RealHarnessBoundaryTests(unittest.TestCase):
         self.assertEqual(rejected['verification']['report']['failures'], 1)
         self.assertEqual(rejected['verification']['report']['errors'], 0)
         self.assertEqual((self.root / '_temp-files/effect-count.txt').read_text(), '2')
+
+    def test_report_decode_recursion_preserves_the_benign_report(self):
+        """Treat a decoder failure as no report without changing report bytes."""
+        spec = importlib.util.spec_from_file_location('harness_report_fixture', HARNESS)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        case = 'Acceptance.test_pass'
+        result = {
+            'format': 'boosterai-harness-unittest-v1', 'case': case,
+            'tests_run': 1, 'failures': 0, 'errors': 0, 'skipped': 0,
+            'expected_failures': 0, 'unexpected_successes': 0,
+            'success': True, 'access_denied': False,
+        }
+        report = self.root / '_temp-files/result.json'
+        raw = json.dumps(result).encode('utf-8')
+        report.write_bytes(raw)
+        before = harness._CORE._identity(report.stat())
+        self.assertEqual(harness._report(self.root, report, case)[0], result)
+        with patch.object(harness.json, 'loads', side_effect=RecursionError) as decode:
+            self.assertIsNone(harness._report(self.root, report, case))
+        decode.assert_called_once_with(raw.decode('utf-8'), object_pairs_hook=harness._CARDS._unique_object)
+        self.assertEqual(report.read_bytes(), raw)
+        self.assertEqual(harness._CORE._identity(report.stat()), before)
 
     def test_preview_contract_changes_keeps_saved_state(self):
         """Exercise combined contract changes through one read-only CLI call."""
