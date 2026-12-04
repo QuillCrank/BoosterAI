@@ -38,6 +38,43 @@ class DirectoryFinderArgumentTests(unittest.TestCase):
             search.assert_not_called()
             drives.assert_not_called()
 
+    def test_attached_help_values_are_redacted_before_search(self):
+        marker = 'SampleHelpValue'
+        selected = ['--name', 'SampleFolder', '--root', 'absent-root']
+        invalid_help = ': error: invalid help option. Use -h or --help.\n'
+        unexpected = ': error: unrecognized arguments. Use --help for usage.\n'
+        cases = (
+            (['-h' + marker], 2, invalid_help),
+            (['-h=' + marker], 2, invalid_help),
+            (['-hh' + marker, '--help'], 2, invalid_help),
+            (['--help='], 2, invalid_help),
+            (['--hel=' + marker], 2, invalid_help),
+            ([*selected, '--', '-h' + marker], 2, unexpected),
+            (['--name', '-h' + marker], 2, 'argument --name: expected one argument\n'),
+            (['-hh', '--help=' + marker], 0, ''),
+            (['--hel', '-h' + marker], 0, ''),
+        )
+        for argv, code, diagnostic in cases:
+            with (
+                self.subTest(argv=argv),
+                patch.object(finder, 'find_named_directories', side_effect=AssertionError) as search,
+                patch.object(finder, 'windows_local_drives', side_effect=AssertionError) as drives,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    finder.main(iter(argv))
+                self.assertEqual(stopped.exception.code, code)
+                search.assert_not_called()
+                drives.assert_not_called()
+                if code == 0:
+                    self.assertIn('--root PATH', stdout.getvalue())
+                    self.assertEqual(stderr.getvalue(), '')
+                else:
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertTrue(stderr.getvalue().endswith(diagnostic), stderr.getvalue())
+                    self.assertNotIn(marker, stderr.getvalue())
+
     def test_unknown_arguments_are_redacted_before_search(self):
         """Reject extra arguments without printing them or inspecting roots."""
         value = 'SyntheticUnusedValue'

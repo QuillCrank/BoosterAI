@@ -161,7 +161,10 @@ def main(argv=None):
     Roots must be explicit. Imported callers control stdout buffering.
     """
     try:
-        parser = _FinderArgumentParser(description='Find a folder by its exact name without following links.')
+        parser = _FinderArgumentParser(
+            description='Find a folder by its exact name without following links.',
+            exit_on_error=False,
+        )
         parser.add_argument('--name', required=True, help='exact folder name')
         scope = parser.add_mutually_exclusive_group(required=True)
         scope.add_argument('--root', action='append', metavar='PATH', help='authorized root; repeat for multiple roots')
@@ -169,12 +172,20 @@ def main(argv=None):
         arguments = list(sys.argv[1:] if argv is None else argv)
         unexpected_message = 'unrecognized arguments. Use --help for usage.'
         # Redact an empty long option name before argparse can treat it as ambiguous.
-        for argument in arguments:
+        for index, argument in enumerate(arguments):
             if argument == '--':
                 break
             if argument.startswith('--='):
                 parser.error(unexpected_message)
-        args, unexpected = parser.parse_known_args(arguments)
+            # Leave help precedence and option errors to argparse.
+            if argument.startswith('-h') and argument[2:].strip('h'):
+                arguments[index] = '--help='
+        try:
+            args, unexpected = parser.parse_known_args(arguments)
+        except argparse.ArgumentError as error:
+            message = ('invalid help option. Use -h or --help.'
+                       if error.argument_name == '-h/--help' else str(error))
+            parser.error(message)
         if unexpected:
             parser.error(unexpected_message)
     except KeyboardInterrupt:
