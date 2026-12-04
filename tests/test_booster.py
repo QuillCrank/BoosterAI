@@ -1275,6 +1275,43 @@ class SchemaStatusReadCliTests(unittest.TestCase):
                 self.assertEqual(stdout.getvalue(), json.dumps({'error': diagnostic}) + '\n')
                 self.assertEqual(stderr.getvalue(), '')
 
+    def test_unsupported_json_numbers_stop_before_selecting_schema_files(self):
+        root = Path('selected-project')
+        relative = '_boosterAI/algorithm.provenance.json'
+        provenance = root / relative
+        prefix = json.dumps({'source': 'source.md', 'source_sha256': 'a' * 64})[:-1]
+        non_finite = 'non-finite JSON number'
+        cases = [
+            (token, token, non_finite)
+            for token in ('NaN', 'Infinity', '-Infinity', '1e309', '-1e309')
+        ]
+        get_limit = getattr(sys, 'get_int_max_str_digits', None)
+        if get_limit and get_limit():
+            digits = '9' * (get_limit() + 1)
+            diagnostic = 'JSON integer exceeds the supported digit limit'
+            cases.extend((
+                ('oversized integer', digits, diagnostic),
+                ('oversized negative integer', '-' + digits, diagnostic),
+            ))
+        for case, token, diagnostic in cases:
+            with (
+                self.subTest(case=case),
+                patch.object(sys, 'argv', ['booster.py', 'schema-status', '--root', str(root)]),
+                patch.object(b, 'checked_root', return_value=root),
+                patch.object(b, 'checked', return_value=provenance) as checked,
+                patch.object(Path, 'read_text', autospec=True,
+                             return_value=prefix + ',"annotation":{"value":' + token + '}}') as read_text,
+                patch.object(b, '_schema_status_digest') as digest,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+            ):
+                self.assertEqual(b.main(), 1)
+            checked.assert_called_once_with(root, relative)
+            read_text.assert_called_once_with(provenance, encoding='utf-8')
+            digest.assert_not_called()
+            self.assertEqual(json.loads(stdout.getvalue()), {'error': diagnostic})
+            self.assertEqual(stderr.getvalue(), '')
+
     def test_incomplete_schema_reads_are_rejected(self):
         root = workspace(self)
         source = root / 'fixture-schema.md'

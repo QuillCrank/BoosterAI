@@ -466,7 +466,9 @@ def schema_status(root):
         text = provenance.read_text(encoding='utf-8')
     except FileNotFoundError:
         raise ValueError('schema provenance record is missing') from None
-    data = json.loads(text)
+    data = json.loads(text, parse_int=parse_json_integer,
+                      parse_float=parse_finite_json_float,
+                      parse_constant=reject_json_constant)
     require(isinstance(data, dict) and isinstance(data.get('source'), str), 'invalid provenance')
     recorded_sha256 = data.get('source_sha256')
     require(isinstance(recorded_sha256, str) and re.fullmatch(r'[0-9A-Fa-f]{64}', recorded_sha256) is not None,
