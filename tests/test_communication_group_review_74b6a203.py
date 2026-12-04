@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import runpy
 from types import SimpleNamespace
 import sys
 import unittest
@@ -315,6 +316,38 @@ class ReviewDeliveryTests(unittest.TestCase):
                     continue
                 with patch.object(sys, "stdout", output):
                     self.assertEqual(DELIVERY.main([]), 1)
+
+    def test_runpy_file_keeps_caller_stdout_open_and_unflushed(self):
+        for use_original in (False, True):
+            with self.subTest(use_original=use_original), io.StringIO() as output:
+                original = output if use_original else sys.__stdout__
+                with (
+                    patch.object(sys, "argv", [str(SCRIPT)]),
+                    patch.object(sys, "__stdout__", original),
+                    redirect_stdout(output),
+                    patch.object(output, "flush", wraps=output.flush) as flushed,
+                    patch.object(output, "close", wraps=output.close) as closed,
+                ):
+                    with self.assertRaises(SystemExit) as stopped:
+                        runpy.run_path(str(SCRIPT), run_name="__main__")
+                    self.assertEqual(stopped.exception.code, 0)
+                    flushed.assert_not_called()
+                    closed.assert_not_called()
+                    self.assertFalse(output.closed)
+                    self.assertEqual(output.getvalue(), "{}\n")
+
+    def test_runpy_runtime_frames_require_a_process_root(self):
+        for embedded in (False, True):
+            with self.subTest(embedded=embedded):
+                launcher = SimpleNamespace(
+                    f_code=runpy._run_module_as_main.__code__,
+                    f_back=object() if embedded else None,
+                )
+                runner = SimpleNamespace(f_code=runpy._run_code.__code__, f_back=launcher)
+                entry = SimpleNamespace(f_back=runner)
+                with patch.object(sys, "_getframe", return_value=entry):
+                    owns_output = DELIVERY._is_process_entry()
+                self.assertEqual(owns_output, not embedded)
 
     def test_standalone_flush_failure_does_not_report_success(self):
         for owned in (False, True):
