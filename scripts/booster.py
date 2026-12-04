@@ -911,18 +911,29 @@ def _runtime_output_unavailable():
     return 1
 
 
-def _write_runtime_report(report, status, *, indent=None):
-    """Check a runtime JSON write without flushing or closing caller streams."""
+def _write_runtime_report(report, status, *, owns_stdout, indent=None):
+    """Write one runtime report and flush only standalone process stdout."""
     output = sys.stdout
     if output is None:
         return _runtime_output_unavailable()
     text = json.dumps(report, indent=indent) + '\n'
     try:
-        if output.write(text) == len(text):
-            return status
+        written = output.write(text)
     except (OSError, ValueError):
-        pass
-    return _runtime_output_unavailable()
+        return _runtime_output_unavailable()
+    if written != len(text):
+        return _runtime_output_unavailable()
+    if owns_stdout and output is sys.__stdout__:
+        try:
+            output.flush()
+        except (OSError, ValueError):
+            # Retire the failed process stream before interpreter shutdown.
+            try:
+                output.close()
+            except (OSError, ValueError):
+                pass
+            return _runtime_output_unavailable()
+    return status
 
 
 class _BoosterSubcommandParser(argparse.ArgumentParser):
@@ -978,7 +989,7 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
             )
 
 
-def main():
+def main(*, _owns_stdout=False):
     parser = argparse.ArgumentParser(prog='booster.py', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True,
                                 parser_class=_BoosterSubcommandParser)
@@ -1092,7 +1103,8 @@ def main():
         else:
             result = collect(args.root, args.manifest, args.owner, args.command == 'gc-apply')
         if args.command == 'runtime-check':
-            return _write_runtime_report(result, 0 if result['valid'] else 1, indent=2)
+            return _write_runtime_report(result, 0 if result['valid'] else 1,
+                                         owns_stdout=_owns_stdout, indent=2)
         print(json.dumps(result, indent=2))
         return 0
     except (ValueError, OSError, KeyError, TypeError) as error:
@@ -1105,9 +1117,11 @@ def main():
             if first is not error:
                 result.update({'first_error_type': type(first).__name__, 'first_error': str(first)})
         if args.command == 'runtime-check':
-            return _write_runtime_report(result, 1)
+            return _write_runtime_report(result, 1, owns_stdout=_owns_stdout)
         print(json.dumps(result))
         return 1
 
 if __name__ == '__main__':
-    sys.exit(main())
+    # Embedded source execution, including runpy, has a Python caller.
+    owns_stdout = hasattr(sys, '_getframe') and sys._getframe().f_back is None
+    sys.exit(main(_owns_stdout=owns_stdout))

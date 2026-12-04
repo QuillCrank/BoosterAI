@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import stat
 import subprocess
@@ -70,6 +71,62 @@ class RuntimeCheckJsonDeliveryTests(unittest.TestCase):
                         write_error_message.assert_not_called()
                     else:
                         write_error_message.assert_called_once_with(diagnostic)
+
+    def test_direct_runtime_entry_flushes_only_owned_stdout(self):
+        script = ROOT / 'scripts/booster.py'
+        code = compile(script.read_bytes(), str(script), 'exec')
+        getframe = sys._getframe
+
+        def direct_frame(depth=0):
+            frame = getframe(depth + 1)
+            return SimpleNamespace(f_back=None) if frame.f_code is code else frame
+
+        routes = (([], 0), (['--requested-version=synthetic-invalid'], 1))
+        modes = ('owned-complete', 'owned-failure', 'direct-borrowed', 'runpy-borrowed')
+        diagnostic = 'runtime-check output unavailable\n'
+        for operands, original_status in routes:
+            for mode in modes:
+                owned = mode.startswith('owned-')
+                failure = mode == 'owned-failure'
+                with (
+                    self.subTest(operands=operands, mode=mode),
+                    io.StringIO() as output,
+                    io.StringIO() as other_stdout,
+                    io.StringIO() as errors,
+                    patch.object(sys, 'argv', [str(script), 'runtime-check', '--language', 'python', *operands]),
+                    patch.object(sys, '_getframe', getframe if mode == 'runpy-borrowed' else direct_frame),
+                    patch.object(sys, '__stdout__', output if mode != 'direct-borrowed' else other_stdout),
+                    redirect_stdout(output),
+                    redirect_stderr(errors),
+                    patch.object(output, 'write', wraps=output.write) as write,
+                    patch.object(output, 'flush', side_effect=OSError('synthetic flush refusal') if failure else None) as flush,
+                    patch.object(output, 'close', wraps=output.close) as close,
+                    patch.object(errors, 'write', wraps=errors.write) as diagnose,
+                ):
+                    with self.assertRaises(SystemExit) as stopped:
+                        if mode == 'runpy-borrowed':
+                            runpy.run_path(str(script), run_name='__main__')
+                        else:
+                            exec(code, {'__name__': '__main__', '__file__': str(script)})
+                    self.assertEqual(stopped.exception.code, 1 if failure else original_status)
+                    self.assertEqual(write.call_count, 1)
+                    wire = write.call_args.args[0]
+                    result = json.loads(wire)
+                    if original_status:
+                        self.assertEqual(result, {'error': 'version must be a stable numeric major.minor or major.minor.patch'})
+                    else:
+                        self.assertIs(result['valid'], True)
+                        self.assertIs(result['runtime_changed'], False)
+                    self.assertEqual(wire, json.dumps(result, indent=None if original_status else 2) + '\n')
+                    self.assertEqual(flush.call_count, int(owned))
+                    self.assertEqual(close.call_count, int(failure))
+                    self.assertEqual(output.closed, failure)
+                    self.assertEqual(errors.getvalue(), diagnostic if failure else '')
+                    if failure:
+                        diagnose.assert_called_once_with(diagnostic)
+                    else:
+                        diagnose.assert_not_called()
+
 
 
 class RuntimeCheckMissingOutputTests(unittest.TestCase):
