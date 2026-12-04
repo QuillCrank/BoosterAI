@@ -184,6 +184,47 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                     close.assert_not_called()
                     compare.assert_not_called()
 
+    def test_standalone_distinguishes_secondary_diagnostic_value_errors(self):
+        """Preserve the primary exit only if the diagnostic stream closed."""
+        _, help_text, _ = self.invoke_parser(['--help'])
+        diagnostic = '{"status": "ERROR", "error": "output_unavailable"}\n'
+        for closes in (True, False):
+            unrelated = ValueError('controlled diagnostic failure')
+            with self.subTest(closes=closes), io.StringIO() as output, io.StringIO() as errors:
+                close_errors = errors.close
+
+                def fail_diagnostic(_message):
+                    if closes:
+                        close_errors()
+                    raise unrelated
+
+                with (
+                    patch.object(FRESHNESS, '__name__', '__main__'),
+                    patch.object(FRESHNESS, 'check_freshness', side_effect=AssertionError) as compare,
+                    patch.object(output, 'write', return_value=0) as primary,
+                    patch.object(output, 'flush') as primary_flush,
+                    patch.object(output, 'close') as primary_close,
+                    patch.object(errors, 'write', side_effect=fail_diagnostic) as secondary,
+                    patch.object(errors, 'flush') as secondary_flush,
+                    patch.object(errors, 'close') as secondary_close,
+                    redirect_stdout(output), redirect_stderr(errors),
+                    self.assertRaises(SystemExit if closes else ValueError) as caught,
+                ):
+                    FRESHNESS.main(['--help'])
+                if closes:
+                    self.assertEqual(caught.exception.code, 1)
+                else:
+                    self.assertIs(caught.exception, unrelated)
+                primary.assert_called_once_with(help_text)
+                secondary.assert_called_once_with(diagnostic)
+                self.assertFalse(output.closed)
+                self.assertEqual(output.getvalue(), '')
+                self.assertEqual(errors.closed, closes)
+                if not closes:
+                    self.assertEqual(errors.getvalue(), '')
+                for unused in (compare, primary_flush, primary_close, secondary_flush, secondary_close):
+                    unused.assert_not_called()
+
     def test_unknown_arguments_are_not_echoed(self):
         unknown = '--fictional-option'
         value = 'synthetic-argument-value'

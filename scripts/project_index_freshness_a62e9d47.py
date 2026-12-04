@@ -118,8 +118,11 @@ def _write_stdout(text, *, end='\n', stderr_fallback=False):
         if diagnostic is not None and diagnostic is not output:
             try:
                 diagnostic.write(json.dumps({'status': 'ERROR', 'error': 'output_unavailable'}) + '\n')
-            except (OSError, ValueError):
+            except OSError:
                 pass
+            except ValueError:
+                if not getattr(diagnostic, 'closed', False):
+                    raise
         return False
     return True
 
