@@ -782,6 +782,38 @@ class TaskCardStdinTests(unittest.TestCase):
                     self.assertEqual(output.getvalue(), rendered[:-1] if short else "")
                     self.assertEqual(errors.getvalue(), "task card output unavailable\n")
 
+    def test_standalone_preserves_primary_failure_when_diagnostic_closes(self):
+        script = str(ROOT / "scripts/task_cards_a61e2c97.py")
+
+        class ClosingDiagnostic(io.StringIO):
+            def write(self, text):
+                super().close()
+                return super().write(text)
+
+        for mode in ("--help", "generate"):
+            with self.subTest(mode=mode):
+                output, diagnostic = io.StringIO(), ClosingDiagnostic()
+                with (
+                    patch.object(sys, "argv", [script, mode]),
+                    patch.object(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b"{}"))),
+                    patch.object(sys, "stdout", output),
+                    patch.object(sys, "__stdout__", output),
+                    patch.object(sys, "stderr", diagnostic),
+                    patch.object(output, "write", side_effect=OSError("primary write failed")) as primary,
+                    patch.object(diagnostic, "write", wraps=diagnostic.write) as write,
+                    patch.object(diagnostic, "close") as close,
+                    patch.object(diagnostic, "flush") as flush,
+                    self.assertRaises(SystemExit) as stop,
+                ):
+                    runpy.run_path(script, run_name="__main__")
+                self.assertEqual(stop.exception.code, 1)
+                self.assertTrue(output.closed)
+                self.assertTrue(diagnostic.closed)
+                primary.assert_called_once()
+                write.assert_called_once_with("task card output unavailable")
+                close.assert_not_called()
+                flush.assert_not_called()
+
     def test_imported_main_rejects_incomplete_borrowed_output(self):
         """Check output from the imported entry with caller-owned streams."""
         self._assert_incomplete_borrowed_output(lambda mode: cards.main([mode]))

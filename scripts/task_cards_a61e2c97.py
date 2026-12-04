@@ -397,7 +397,15 @@ def _write_output(output, text, *, owned_stdout):
             output.close()
         except OSError:
             pass
-    print("task card output unavailable", file=sys.stderr)
+    diagnostic = sys.stderr
+    try:
+        print("task card output unavailable", file=diagnostic)
+    except OSError:
+        if not owned:
+            raise
+    except ValueError:
+        if not owned or not getattr(diagnostic, "closed", False):
+            raise
     return False
 
 
