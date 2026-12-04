@@ -90,6 +90,68 @@ class FreshnessCliArgumentTest(unittest.TestCase):
                     self.assertEqual(stderr.getvalue(), diagnostic)
 
 
+    def test_standalone_checks_borrowed_stderr_help_fallback(self):
+        _, help_text, _ = self.invoke_parser(['--help'])
+        cases = (
+            ('complete', None, None, None, 0, 1),
+            ('zero', 0, None, None, 1, 0),
+            ('short', 5, None, None, 1, 0),
+            ('write_failure', 0, OSError('controlled write error'), None, 1, 0),
+            ('flush_failure', None, None, ValueError('controlled flush error'), 1, 1),
+        )
+        for label, limit, write_error, flush_error, code, flushes in cases:
+            with self.subTest(label=label), io.StringIO() as errors:
+                store = errors.write
+
+                def write_prefix(text):
+                    if write_error is not None:
+                        raise write_error
+                    return store(text[:limit])
+
+                with (
+                    patch.object(FRESHNESS, '__name__', '__main__'),
+                    redirect_stdout(None), redirect_stderr(errors),
+                    patch.object(errors, 'write', side_effect=write_prefix) as write,
+                    patch.object(errors, 'flush', side_effect=flush_error) as flush,
+                    patch.object(FRESHNESS, 'check_freshness', side_effect=AssertionError) as compare,
+                    self.assertRaises(SystemExit) as caught,
+                ):
+                    FRESHNESS.main(['--help'])
+                self.assertEqual(caught.exception.code, code)
+                self.assertEqual(errors.getvalue(), help_text[:limit])
+                self.assertFalse(errors.closed)
+                write.assert_called_once_with(help_text)
+                self.assertEqual(flush.call_count, flushes)
+                compare.assert_not_called()
+
+    def test_help_preserves_imported_and_explicit_file_delivery(self):
+        _, help_text, _ = self.invoke_parser(['--help'])
+        with (
+            patch.object(FRESHNESS, 'check_freshness', side_effect=AssertionError) as compare,
+            redirect_stdout(None), redirect_stderr(io.StringIO()) as errors,
+            patch.object(errors, 'flush') as flush_error,
+            self.assertRaises(SystemExit) as caught,
+        ):
+            FRESHNESS.main(['--help'])
+        self.assertEqual(caught.exception.code, 0)
+        self.assertEqual(errors.getvalue(), help_text)
+        flush_error.assert_not_called()
+        compare.assert_not_called()
+        self.assertFalse(errors.closed)
+
+        parser = FRESHNESS._FreshnessArgumentParser(prog='freshness')
+        with (
+            patch.object(FRESHNESS, '__name__', '__main__'),
+            redirect_stdout(None), redirect_stderr(io.StringIO()) as errors,
+            io.StringIO() as output,
+            patch.object(output, 'flush') as flush_output,
+        ):
+            parser.print_help(file=output)
+            self.assertEqual(output.getvalue(), parser.format_help())
+            self.assertEqual(errors.getvalue(), '')
+            flush_output.assert_not_called()
+            self.assertFalse(output.closed)
+
     def test_unknown_arguments_are_not_echoed(self):
         unknown = '--fictional-option'
         value = 'synthetic-argument-value'

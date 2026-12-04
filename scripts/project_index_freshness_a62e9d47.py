@@ -93,20 +93,22 @@ def check_freshness(project, path, *additional_paths):
     }
 
 
-def _write_stdout(text, *, end='\n'):
+def _write_stdout(text, *, end='\n', stderr_fallback=False):
     """Check standalone delivery while preserving an imported caller's print behavior."""
     if __name__ != '__main__':
         print(text, end=end)
         return True
 
-    output = sys.stdout
+    output, process_stream = sys.stdout, sys.__stdout__
+    if output is None and stderr_fallback:
+        output, process_stream = sys.stderr, sys.__stderr__
     message = text + end
     try:
         if output is None or output.write(message) != len(message):
             raise OSError('incomplete output write')
         output.flush()
     except (OSError, ValueError):
-        if output is not None and output is sys.__stdout__:
+        if output is not None and output is process_stream:
             # Prevent another failing flush at interpreter shutdown.
             try:
                 output.close()
@@ -127,9 +129,9 @@ class _FreshnessArgumentParser(argparse.ArgumentParser):
 
     def print_help(self, file=None):
         """Check delivery of ordinary standalone help to its default stream."""
-        if __name__ != '__main__' or file is not None or sys.stdout is None:
+        if __name__ != '__main__' or file is not None:
             return super().print_help(file)
-        if not _write_stdout(self.format_help(), end=''):
+        if not _write_stdout(self.format_help(), end='', stderr_fallback=True):
             self.exit(1)
 
     def error(self, _message):
