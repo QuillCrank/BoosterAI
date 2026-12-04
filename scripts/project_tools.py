@@ -1274,9 +1274,38 @@ def search_project_index(project, query='', kind=None):
     return {'format':PROJECT_INDEX_FORMAT,'entries':entries,'source_freshness_checked':False}
 
 
+class _ProjectToolsSubcommandParser(argparse.ArgumentParser):
+    """Keep index search help diagnostics in the selected parser."""
+
+    _index_search = False
+
+    def parse_known_args(self, args=None, namespace=None):
+        if not self._index_search:
+            return super().parse_known_args(args, namespace)
+        args = list(sys.argv[1:] if args is None else args)
+        for index, option in enumerate(args):
+            if option == '--':
+                break
+            if option.startswith('-h') and not option.startswith('-h=') and option[2:].strip('h'):
+                args[index] = '-h=' + option[2:]
+        try:
+            return super().parse_known_args(args, namespace)
+        except argparse.ArgumentError as error:
+            self.error('--help does not take a value'
+                       if error.argument_name == '-h/--help' else str(error))
+
+
+def _project_index_kind(value):
+    """Convert an index kind without echoing an invalid value."""
+    if value not in PROJECT_INDEX_KINDS:
+        raise argparse.ArgumentTypeError('choose from ' + ', '.join(PROJECT_INDEX_KINDS))
+    return value
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    sub=parser.add_subparsers(dest='command',required=True)
+    sub=parser.add_subparsers(dest='command', required=True,
+                             parser_class=_ProjectToolsSubcommandParser)
     log=sub.add_parser('log');log.add_argument('--root',required=True);log.add_argument('--summary',required=True);log.add_argument('--status',choices=['work','verified','blocked'],default='work');log.add_argument('--evidence')
     register=sub.add_parser('register-helper');register.add_argument('--root',required=True);register.add_argument('--name',required=True);register.add_argument('--version',required=True);register.add_argument('--source',required=True);register.add_argument('--evidence',required=True);register.add_argument('--target',required=True);register.add_argument('--source-scope',choices=['workspace','project'],default='workspace');register.add_argument('--function-docs-reviewed',action='store_true')
     check = sub.add_parser('check-helper')
@@ -1290,13 +1319,19 @@ def main():
     link=sub.add_parser('link-archive-files');link.add_argument('--root',required=True);link.add_argument('--file',required=True);link.add_argument('--related-file',required=True);link.add_argument('--strength',required=True,type=float);link.add_argument('--derived-from',action='store_true')
     sub.add_parser('rebuild-archive-index').add_argument('--root',required=True)
     local_refresh=sub.add_parser('refresh-project-index');local_refresh.add_argument('--root',required=True);local_refresh.add_argument('--experience',action='append',default=[])
-    local_search = sub.add_parser('search-project-index')
+    local_search = sub.add_parser('search-project-index', exit_on_error=False)
+    local_search._index_search = True
     local_search.add_argument('--root', required=True, action='append')
     local_search.add_argument('--query', action='append')
-    local_search.add_argument('--kind', choices=PROJECT_INDEX_KINDS, action='append')
+    local_search.add_argument('--kind', choices=PROJECT_INDEX_KINDS,
+                              type=_project_index_kind, action='append')
     sub.add_parser('plan-log-deletion').add_argument('--root',required=True)
     purge=sub.add_parser('purge-logs');purge.add_argument('--root',required=True);purge.add_argument('--plan',required=True);purge.add_argument('--approval')
-    args=parser.parse_args()
+    args, unknown = parser.parse_known_args()
+    if unknown:
+        if args.command == 'search-project-index':
+            local_search.error('unrecognized arguments. Use --help for usage.')
+        parser.error(argparse._('unrecognized arguments: %s') % ' '.join(unknown))
     try:
         if args.command == 'plan-log-deletion':
             result = plan_logs(args.root, redact_io_errors=True, redact_decode_errors=True)

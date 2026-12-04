@@ -338,6 +338,45 @@ class ProjectIndexSearchRootTests(unittest.TestCase):
                     stderr.getvalue(), 'project index search requires exactly one nonblank --root\n'
                 )
 
+    def test_selected_search_diagnostics_refuse_before_reading_index(self):
+        root = 'selected-project'
+        marker = 'sample'
+        help_error = '--help does not take a value'
+        unknown_error = 'unrecognized arguments. Use --help for usage.'
+        kind_error = 'argument --kind: choose from partial, partial-record, experience'
+        cases = (
+            ([f'--help={marker}'], help_error),
+            ([f'--hel={marker}'], help_error),
+            ([f'-h={marker}'], help_error),
+            ([f'-h{marker}'], help_error),
+            (['--help='], help_error),
+            ([f'--unexpected={marker}'], unknown_error),
+            ([marker], unknown_error),
+            (['--kind', marker], kind_error),
+        )
+        for prefix in ([], ['--unknown-root-option']):
+            for options, diagnostic in cases:
+                argv = ['project_tools.py', *prefix, 'search-project-index',
+                        '--root', root, *options]
+                stdout, stderr = StringIO(), StringIO()
+                with (
+                    self.subTest(prefix=prefix, options=options),
+                    patch.object(sys, 'argv', argv),
+                    patch.object(p, 'search_project_index') as search,
+                    redirect_stdout(stdout),
+                    redirect_stderr(stderr),
+                    self.assertRaises(SystemExit) as error,
+                ):
+                    p.main()
+                search.assert_not_called()
+                self.assertEqual(error.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                output = stderr.getvalue()
+                self.assertEqual(output.splitlines()[-1],
+                                 'project_tools.py search-project-index: error: ' + diagnostic)
+                self.assertNotIn(marker, output)
+                self.assertNotIn(root, output)
+
     def test_dispatches_one_root_with_query_and_kind(self):
         argv = ['project_tools.py', 'search-project-index', '--root', 'checkout path',
                 '--query', 'example name', '--kind', 'partial']
