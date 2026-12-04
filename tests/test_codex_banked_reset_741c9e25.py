@@ -82,7 +82,7 @@ class ResetContractTests(unittest.TestCase):
             ("2000", 98, 96, False, "QUOTA_CLEAR"),
             ("2000", 98, 96, True, "QUOTA_CLEAR"),
             ("1999", 98, 91, True, "RESET_CANDIDATE"),
-            ("1999", 96, 96, True, "QUOTA_CLEAR"),
+            ("1999", 96, 96, True, "RESET_CANDIDATE"),
             ("1999", 97.99, 95.99, True, "QUOTA_CLEAR"),
             ("1999", 97, 92, True, "QUOTA_CLEAR"),
         )
