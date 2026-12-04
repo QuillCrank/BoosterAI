@@ -55,6 +55,72 @@ class ContributionArgumentBoundaryTests(unittest.TestCase):
                     self.assertEqual(stderr.getvalue(), 'invalid arguments; no contribution was evaluated\n')
 
 
+class ContributionReportDeliveryTests(unittest.TestCase):
+    def test_reports_check_borrowed_output_without_retry_or_close(self):
+        class Output(io.StringIO):
+            def __init__(self, mode):
+                super().__init__()
+                self.mode = mode
+                self.writes = []
+                self.flushes = 0
+
+            def write(self, text):
+                self.writes.append(text)
+                if self.mode == 'write-error':
+                    raise OSError('synthetic private output detail')
+                if self.mode == 'zero':
+                    return 0
+                if self.mode == 'short':
+                    text = text[:5]
+                return super().write(text)
+
+            def flush(self):
+                self.flushes += 1
+                if self.mode == 'flush-error':
+                    raise OSError('synthetic private output detail')
+                return super().flush()
+
+        normal = {'status': 'NOT_READY', 'invalid': [], 'access_denied': []}
+        invalid = dict(normal, invalid=['license'])
+        outcomes = (
+            (normal, None, 0, 2, normal),
+            (invalid, None, 1, 2, invalid),
+            (None, PermissionError('synthetic private input detail'), 1, None,
+             {'status': 'NOT_READY', 'error': 'access_denied',
+              'pr_status': 'NOT_RUN', 'pr_created': False}),
+            (None, ValueError('synthetic private input detail'), 1, None,
+             {'status': 'NOT_READY', 'error': 'invalid_or_unavailable_input',
+              'pr_status': 'NOT_RUN', 'pr_created': False}),
+        )
+        diagnostic = 'contribution preflight output unavailable\n'
+        for result, error, status, indent, report in outcomes:
+            wire = json.dumps(report, indent=indent) + '\n'
+            for mode, length in (('full', len(wire)), ('zero', 0), ('short', 5),
+                                 ('write-error', 0), ('flush-error', len(wire)), ('missing', 0)):
+                output = None if mode == 'missing' else Output(mode)
+                errors = Output('full')
+                with (
+                    self.subTest(report=report, mode=mode),
+                    patch.object(preflight, 'project_root', return_value=ROOT),
+                    patch.object(preflight, 'ordinary_file', side_effect=AssertionError) as read,
+                    patch.object(preflight, 'evaluate', return_value=result,
+                                 side_effect=error) as evaluate,
+                    contextlib.redirect_stdout(output),
+                    contextlib.redirect_stderr(errors),
+                ):
+                    self.assertEqual(preflight.main([]), status if mode == 'full' else 1)
+                    evaluate.assert_called_once_with(ROOT, {})
+                    read.assert_not_called()
+                    if output is not None:
+                        self.assertEqual(output.getvalue(), wire[:length])
+                        self.assertEqual(output.writes, [wire])
+                        self.assertEqual(output.flushes, int(mode in ('full', 'flush-error')))
+                        self.assertFalse(output.closed)
+                    self.assertEqual(errors.getvalue(), '' if mode == 'full' else diagnostic)
+                    self.assertEqual(errors.writes, [] if mode == 'full' else [diagnostic])
+                    self.assertFalse(errors.closed)
+
+
 class ContributionOwnerScopeTests(unittest.TestCase):
     """Exercise the real offline gate against canonical and unrelated URL forms."""
 

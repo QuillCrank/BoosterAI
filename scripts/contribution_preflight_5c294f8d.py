@@ -182,6 +182,27 @@ def reject_review_constant(_value):
     raise ValueError('invalid_review_number')
 
 
+def _write_report_text(stream, text):
+    """Write a complete report and flush it without closing the stream."""
+    if stream is None:
+        return False
+    try:
+        if stream.write(text) != len(text):
+            return False
+        stream.flush()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _report(result, status, *, indent=None):
+    """Preserve the report status when the JSON is delivered in full."""
+    if _write_report_text(sys.stdout, json.dumps(result, indent=indent) + '\n'):
+        return status
+    _write_report_text(sys.stderr, 'contribution preflight output unavailable\n')
+    return 1
+
+
 def main(argv=None):
     """Read optional local review metadata and emit only non-sensitive gate names.
 
@@ -219,16 +240,13 @@ def main(argv=None):
                                 object_pairs_hook=unique_review_object,
                                 parse_constant=reject_review_constant)
         result = evaluate(root, review)
-        print(json.dumps(result, indent=2))
-        return 1 if result['invalid'] or result['access_denied'] else 0
     except PermissionError:
-        print(json.dumps({'status': 'NOT_READY', 'error': 'access_denied',
-                          'pr_status': 'NOT_RUN', 'pr_created': False}))
-        return 1
+        return _report({'status': 'NOT_READY', 'error': 'access_denied',
+                        'pr_status': 'NOT_RUN', 'pr_created': False}, 1)
     except (OSError, ValueError, TypeError, UnicodeError, json.JSONDecodeError, RecursionError):
-        print(json.dumps({'status': 'NOT_READY', 'error': 'invalid_or_unavailable_input',
-                          'pr_status': 'NOT_RUN', 'pr_created': False}))
-        return 1
+        return _report({'status': 'NOT_READY', 'error': 'invalid_or_unavailable_input',
+                        'pr_status': 'NOT_RUN', 'pr_created': False}, 1)
+    return _report(result, 1 if result['invalid'] or result['access_denied'] else 0, indent=2)
 
 
 if __name__ == '__main__':
