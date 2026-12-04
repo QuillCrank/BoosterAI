@@ -135,6 +135,8 @@ class _FreshnessArgumentParser(argparse.ArgumentParser):
             self.exit(1)
 
     def error(self, _message):
+        if __name__ == '__main__' and getattr(sys.stderr, 'closed', False):
+            self.exit(2)
         super().error('invalid arguments. Use --help for usage.')
 
 

@@ -152,6 +152,35 @@ class FreshnessCliArgumentTest(unittest.TestCase):
             flush_output.assert_not_called()
             self.assertFalse(output.closed)
 
+    def test_standalone_malformed_arguments_keep_exit_two_with_closed_borrowed_stderr(self):
+        argv_cases = (
+            [],
+            ['--root', 'absent-root', '--path', 'inert-source.txt', '--unexpected=sample'],
+        )
+        for name, error in (('__main__', SystemExit), (FRESHNESS.__name__, ValueError)):
+            for argv in argv_cases:
+                with self.subTest(module_name=name, argv=argv):
+                    errors = io.StringIO()
+                    errors.close()
+                    with (
+                        patch.object(FRESHNESS, '__name__', name),
+                        redirect_stdout(io.StringIO()) as stdout, redirect_stderr(errors),
+                        patch.object(errors, 'write', wraps=errors.write) as write,
+                        patch.object(errors, 'close', wraps=errors.close) as close,
+                        patch.object(FRESHNESS, 'check_freshness', side_effect=AssertionError) as compare,
+                        self.assertRaises(error) as caught,
+                    ):
+                        FRESHNESS.main(argv)
+                    if error is SystemExit:
+                        self.assertEqual(caught.exception.code, 2)
+                        write.assert_not_called()
+                    else:
+                        write.assert_called_once()
+                    self.assertEqual(stdout.getvalue(), '')
+                    self.assertTrue(errors.closed)
+                    close.assert_not_called()
+                    compare.assert_not_called()
+
     def test_unknown_arguments_are_not_echoed(self):
         unknown = '--fictional-option'
         value = 'synthetic-argument-value'
