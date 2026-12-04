@@ -184,6 +184,10 @@ def read_checked(path, original, index):
             if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
                     or (opened.st_dev, opened.st_ino) != (original.st_dev, original.st_ino)):
                 raise ScanError('file_changed', index)
+            if opened.st_size > MAX_FILE_BYTES:
+                raise ScanError('file_too_large', index)
+            if (opened.st_size, opened.st_mtime_ns) != (original.st_size, original.st_mtime_ns):
+                raise ScanError('file_changed', index)
             content = stream.read(min(opened.st_size, MAX_FILE_BYTES) + 1)
             # Preserve the size-limit diagnostic when growth crosses the absolute limit.
             if (len(content) > MAX_FILE_BYTES

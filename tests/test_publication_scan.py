@@ -9,7 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 from repo_temp import workspace
 
@@ -353,6 +354,49 @@ class PublicationScanTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 'unsafe_root')
         read.assert_not_called()
         self.assertEqual(marker.read_text(encoding='utf-8'), 'preserve')
+
+
+class PublicationScanOpenedMetadataTests(unittest.TestCase):
+    def test_opened_metadata_refuses_before_any_content_read(self):
+        """Keep the indexed diagnostic and avoid reading mismatched opened metadata."""
+        original = SimpleNamespace(st_mode=scanner.stat.S_IFREG, st_nlink=1,
+                                   st_dev=1, st_ino=2, st_size=3, st_mtime_ns=17)
+        manifest = json.dumps({'files': ['sample.txt'], 'private_terms': [],
+                               'old_commits': []}).encode()
+        cases = (
+            ({'st_size': 2}, 'file_changed'),
+            ({'st_size': 4}, 'file_changed'),
+            ({'st_mtime_ns': 18}, 'file_changed'),
+            ({'st_size': 5, 'st_mtime_ns': 18}, 'file_too_large'),
+            ({'st_ino': 9, 'st_size': 5}, 'file_changed'),
+        )
+        for changes, reason in cases:
+            with self.subTest(changes=changes):
+                opened = SimpleNamespace(**(vars(original) | changes))
+                path = MagicMock(spec=Path)
+                stream = path.open.return_value.__enter__.return_value
+                stream.fileno.return_value = 101
+                stream.read.side_effect = AssertionError('unexpected content read')
+                with (
+                    patch.object(scanner, 'MAX_FILE_BYTES', 4),
+                    patch.object(scanner, 'validated_root', return_value=ROOT),
+                    patch.object(scanner, 'contained_file', return_value=(path, original)),
+                    patch.object(scanner.os, 'fstat', return_value=opened) as fstat,
+                    patch.object(sys, 'stdin') as stdin,
+                    redirect_stdout(StringIO()) as stdout,
+                    redirect_stderr(StringIO()) as stderr,
+                ):
+                    stdin.buffer.read.side_effect = [manifest, b'']
+                    self.assertEqual(scanner.main(['--root', str(ROOT)]), 2)
+                    self.assertEqual(stdout.getvalue(), json.dumps({
+                        'error': reason, 'file_index': 0, 'privacy_proven': False,
+                        'status': 'ERROR',
+                    }, sort_keys=True) + '\n')
+                    self.assertEqual(stderr.getvalue(), '')
+                path.open.assert_called_once_with('rb', buffering=0)
+                fstat.assert_called_once_with(101)
+                stream.read.assert_not_called()
+                path.lstat.assert_not_called()
 
 
 class PublicationScanRootArgumentTests(unittest.TestCase):
