@@ -3,11 +3,11 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import MagicMock, Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import contribution_preflight_5c294f8d as preflight
@@ -179,6 +179,38 @@ class ContributionReviewReadLimitTest(unittest.TestCase):
         self.assertEqual(result['missing'], list(preflight.REQUIRED))
         self.assertEqual(result['invalid'], [])
         self.assertEqual(result['pr_status'], 'NOT_RUN')
+
+    def test_windows_device_names_stop_before_path_join_or_access(self):
+        """Refuse reserved Windows names with only lexical path handling."""
+        spellings = (
+            'CON', 'prn.json', 'NuL.txt', 'AUX', 'CONIN$.json', 'CONOUT$',
+            r'folder\COM1.json', 'folder/LPT9.data', 'COM\u00b9.json',
+            'LPT\u00b2.archive', 'COM\u00b3 .txt', 'folder/NUL ./sample.json',
+        )
+        for spelling in spellings:
+            root = MagicMock(spec=Path)
+            root.__truediv__.side_effect = AssertionError('unexpected project path join')
+            with (
+                self.subTest(spelling=spelling),
+                patch.object(preflight, 'Path', PureWindowsPath),
+                patch.object(preflight, 'project_root', return_value=root),
+                patch.object(Path, 'lstat', side_effect=AssertionError) as metadata,
+                patch.object(Path, 'stat', side_effect=AssertionError) as stat,
+                patch.object(Path, 'resolve', side_effect=AssertionError) as resolve,
+                patch.object(Path, 'open', side_effect=AssertionError) as open_path,
+                patch.object(preflight, '_read_review_bytes', side_effect=AssertionError) as read,
+                patch.object(preflight, 'evaluate', side_effect=AssertionError) as evaluate,
+                redirect_stdout(StringIO()) as stdout,
+                redirect_stderr(StringIO()) as stderr,
+            ):
+                with self.assertRaisesRegex(ValueError, '^invalid_path$'):
+                    preflight.ordinary_file(root, spelling)
+                self.assertEqual(preflight.main(['--root', '.', '--review', spelling]), 1)
+                self.assertEqual(json.loads(stdout.getvalue()), INVALID)
+                self.assertEqual(stderr.getvalue(), '')
+                root.__truediv__.assert_not_called()
+                for guard in (metadata, stat, resolve, open_path, read, evaluate):
+                    guard.assert_not_called()
 
     def test_repeated_path_selectors_stop_before_resolving_paths(self):
         """Keep ambiguous roots and review paths out of the preflight reader."""

@@ -3,7 +3,7 @@
 import argparse
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import stat
 import sys
@@ -13,6 +13,9 @@ TARGET = 'https://github.com/QuillCrank/BoosterAI'
 OWNER_ALIASES = ('quillcrank',)
 BRANCH = 'main'
 MAX_REVIEW_BYTES = 65_536
+_WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    prefix + digit for prefix in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3"
+}
 REQUIRED = ('contributor', 'source_url', 'consent_reference', 'consent_scope',
             'license', 'rights_review', 'privacy_review', 'security_review',
             'test_evidence')
@@ -59,13 +62,19 @@ def project_root(requested):
 def ordinary_file(root, relative):
     """Resolve a project-relative existing file without following links or hardlinks.
 
-    Reject traversal, drives, streams and reparse points at every component. Return
-    None for an absent file; reject directories and malformed paths with ValueError.
+    Reject traversal, drives, streams, reparse points and Windows device names at
+    every component. Return None for an absent file; reject directories and
+    malformed paths with ValueError.
     """
     if not isinstance(relative, str) or not relative or '\x00' in relative or ':' in relative:
         raise ValueError('invalid_path')
     raw = Path(relative)
     if raw.is_absolute() or raw.drive or '..' in raw.parts or not raw.parts:
+        raise ValueError('invalid_path')
+    if isinstance(raw, PureWindowsPath) and any(
+        part.partition('.')[0].rstrip(' ').upper() in _WINDOWS_DEVICE_NAMES
+        for part in raw.parts
+    ):
         raise ValueError('invalid_path')
     path = root
     for part in raw.parts:
