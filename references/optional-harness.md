@@ -77,6 +77,20 @@ It may write `_boosterAI/harness-state.json` when it marks evidence `STALE` or
 converts a persisted `VERIFYING` or `STOP_REQUESTED` record to `AMBIGUOUS`.
 Use existing records or an authorized read-only snapshot for no-write inspection.
 
+Preview saved card contracts against the current plan before reviewing changes:
+
+```text
+python -I -S -B scripts/harness_5b7e9c31.py --root PROJECT --source PLAN.json preview-contract-changes
+```
+
+`changed_cards` lists changed saved contracts and removed saved cards.
+`revalidation_candidates` lists affected saved cards still in the plan,
+including direct changes and transitive dependents. `unregistered_cards` lists
+current cards with no saved record. `unchanged_verified` reports stored verification
+status for unaffected cards. The preview reads the ledger without taking a
+claim. The output records `state_modified: false` and
+`task_start_authorized: false`.
+
 The host must set process-local `TEMP`, `TMP` and `TMPDIR` to its authorized
 project-contained scratch; `BOOSTERAI_SCRATCH` selects an existing safe scratch
 directory when the project uses one. A previously established project-tools

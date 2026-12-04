@@ -441,6 +441,41 @@ def status(root, source):
         return data
 
 
+
+def preview_contract_changes(root, source):
+    """Compare stored card contracts with the current graph without claiming work."""
+    root = _TOOLS.repository_root(root)
+    data, raw, identity = _STATE._read_snapshot(root)
+    tasks = _data(data, source)['tasks']
+    _, cards, source_sha256 = _source_snapshot(root, source)
+
+    changed = {name for name, item in tasks.items()
+               if name not in cards or item.get('card_sha256') != _digest(cards[name])}
+    dependents = {name: [] for name in cards}
+    for name, card in cards.items():
+        for dependency in card['depends_on']:
+            dependents[dependency].append(name)
+
+    affected = set(changed)
+    pending = list(changed)
+    while pending:
+        for name in dependents.get(pending.pop(), ()):
+            if name not in affected:
+                affected.add(name)
+                pending.append(name)
+
+    _, closing_raw, closing_identity = _STATE._read_snapshot(root)
+    _require((closing_raw, closing_identity) == (raw, identity), 'harness state changed during preview')
+    _require(_CORE._read_hash(root, source, max_bytes=_MAX_SOURCE) == source_sha256,
+             'source changed during preview')
+    return {'changed_cards': sorted(changed),
+            'revalidation_candidates': sorted(affected.intersection(cards, tasks)),
+            'unregistered_cards': sorted(name for name in cards if name not in tasks),
+            'unchanged_verified': sorted(name for name, item in tasks.items()
+                                         if name not in affected and item.get('status') == 'VERIFIED'),
+            'state_modified': False, 'task_start_authorized': False}
+
+
 def reconcile(root, source, identifier, run_id, effects_reviewed=False):
     """Observe declared effects after interruption without repeating any action.
 
@@ -912,6 +947,7 @@ def main(argv=None):
     begin.add_argument('--timeout', type=int, action='append')
     begin.add_argument('--max-elapsed', type=int, action='append')
     sub.add_parser('status')
+    sub.add_parser('preview-contract-changes', help='compare saved card contracts without changing state')
     check = sub.add_parser('preflight')
     check.add_argument('--requested-python', help='Only for an explicit user-requested version')
     for name in ('verify', 'reconcile', 'stop'):
@@ -940,6 +976,8 @@ def main(argv=None):
                            args.max_attempts, args.timeout, args.max_elapsed)
         elif args.command == 'status':
             result = status(args.root, args.source)
+        elif args.command == 'preview-contract-changes':
+            result = preview_contract_changes(args.root, args.source)
         elif args.command == 'verify':
             result = verify(args.root, args.source, args.task, args.run_id, args.test, args.case,
                             sys.stdin if args.listen_stop else None)

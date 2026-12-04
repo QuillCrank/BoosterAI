@@ -1,5 +1,6 @@
 """Exercise STOP and reviewed retry through actual harness child processes."""
 
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -130,6 +131,53 @@ class RealHarnessBoundaryTests(unittest.TestCase):
         self.assertEqual(rejected['verification']['report']['failures'], 1)
         self.assertEqual(rejected['verification']['report']['errors'], 0)
         self.assertEqual((self.root / '_temp-files/effect-count.txt').read_text(), '2')
+
+    def test_preview_contract_changes_keeps_saved_state(self):
+        """Exercise combined contract changes through one read-only CLI call."""
+        spec = importlib.util.spec_from_file_location('harness_preview_fixture', HARNESS)
+        harness = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(harness)
+        template = json.loads((self.root / 'plan.json').read_bytes())['nodes'][0]['slices'][0]
+
+        def node(name, dependencies=()):
+            path = f'{name}.py'
+            card = dict(template, id=name, read_files=[path], file_owners={path: 'owner'})
+            return {'id': name, 'depends_on': list(dependencies), 'slices': [card]}
+
+        plan = {'revision': 'preview-before', 'nodes': [
+            node('base'), node('child', ('base',)), node('grandchild', ('child',)), node('peer'),
+        ]}
+        source = self.root / 'plan.json'
+        source.write_text(json.dumps(plan), encoding='utf-8')
+        _, cards = harness._source(self.root, 'plan.json')
+        state = self.root / '_boosterAI/harness-state.json'
+        state.parent.mkdir()
+        saved = {
+            'format': 'boosterai-harness-v1',
+            'source': 'plan.json',
+            'tasks': {name: {'status': 'VERIFIED', 'card_sha256': harness._digest(card)}
+                      for name, card in cards.items()},
+            'stopped': False,
+        }
+        before = (json.dumps(saved, indent=2) + '\n').encode('utf-8')
+        state.write_bytes(before)
+
+        plan['revision'] = 'preview-after'
+        plan['nodes'][0]['slices'][0]['contract'] = 'Deliver the changed fixture contract'
+        plan['nodes'].append(node('new', ('grandchild',)))
+        source.write_text(json.dumps(plan), encoding='utf-8')
+
+        code, preview = self.invoke('preview-contract-changes')
+        self.assertEqual(code, 0, preview)
+        self.assertEqual(state.read_bytes(), before)
+        self.assertEqual(preview, {
+            'changed_cards': ['base'],
+            'revalidation_candidates': ['base', 'child', 'grandchild'],
+            'unregistered_cards': ['new'],
+            'unchanged_verified': ['peer'],
+            'state_modified': False,
+            'task_start_authorized': False,
+        })
 
     def test_failed_effect_is_reviewed_and_unchanged_retry_is_blocked(self):
         """A failed real test cannot repeat its side effect until review and code change."""
