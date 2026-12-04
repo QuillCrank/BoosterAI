@@ -181,6 +181,39 @@ class PublicationScanTests(unittest.TestCase):
         for private in (self.term, self.commit, self.commit[:9], token, personal_path, self.file.name):
             self.assertNotIn(private, result.stdout + result.stderr)
 
+    def test_casefold_equivalent_terms_share_comparisons_in_supplied_order(self):
+        """Observe membership in folded search text after path validation."""
+        comparisons = []
+
+        class ObservedText(str):
+            def __add__(self, suffix):
+                return ObservedText(super().__add__(suffix))
+
+            def casefold(self):
+                return ObservedFolded(super().casefold())
+
+        class ObservedFolded(str):
+            def __contains__(self, term):
+                comparisons.append(term)
+                return super().__contains__(term)
+
+        match = {'file_index': 0, 'category': 'private_term'}
+        cases = (
+            (['Stra\u00dfe', 'ALPHA', 'STRASSE', 'alpha', 'ZETA'],
+             ['strasse', 'alpha', 'zeta'], []),
+            (['Stra\u00dfe', 'STRASSE', 'SAMPLE.TXT\nGENERAL', 'sample.txt\nGeneral', 'unused'],
+             ['strasse', 'sample.txt\ngeneral'], [match]),
+            ([], [], []),
+        )
+        for terms, expected_comparisons, findings in cases:
+            with self.subTest(term_count=len(terms), findings=bool(findings)):
+                comparisons.clear()
+                manifest = dict(self.manifest, files=[ObservedText(self.file.name)], private_terms=terms)
+                result = scanner.scan_manifest(self.directory, manifest)
+                self.assertEqual(result['private_terms_supplied'], len(terms))
+                self.assertEqual(result['findings'], findings)
+                self.assertEqual(comparisons, expected_comparisons)
+
     def test_filename_is_checked_and_never_echoed(self):
         private_name = self.term + '.txt'
         (self.directory / private_name).write_text('generic text', encoding='utf-8')

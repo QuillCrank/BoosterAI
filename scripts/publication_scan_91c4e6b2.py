@@ -219,6 +219,7 @@ def scan_manifest(root, manifest):
     """
     root = validated_root(root)
     files, terms, prefixes = parse_manifest(manifest)
+    unique_terms = dict.fromkeys(terms)
     findings = []
     selected_files = set()
     for index, relative in enumerate(files):
@@ -231,7 +232,7 @@ def scan_manifest(root, manifest):
         searchable = relative + '\n' + content
         folded = searchable.casefold()
         categories = []
-        if any(term in folded for term in terms):
+        if any(term in folded for term in unique_terms):
             categories.append('private_term')
         if any(match.group().lower() in prefixes for match in HEX_RUN.finditer(searchable)):
             categories.append('old_commit')
