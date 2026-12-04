@@ -943,7 +943,7 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog='booster.py', description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True,
                                 parser_class=_BoosterSubcommandParser)
     validate_parser = sub.add_parser('validate')

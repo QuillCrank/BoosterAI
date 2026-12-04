@@ -23,6 +23,34 @@ spec.loader.exec_module(b)
 def plan():
     return {'revision':'r1','goal':'visible value','next':'a','nodes':[{'id':'a','owner':'one','depends_on':[], 'status':'planned','acceptance':'value is visible','target':'real-terminal','revision':'r1'}]}
 
+class CliProgramNameTests(unittest.TestCase):
+    def test_cli_required_diagnostics_use_stable_program_name_when_embedded(self):
+        cases = (
+            ([], 'booster.py', 'command'),
+            (['validate'], 'booster.py validate', 'plan'),
+            (['runtime-check'], 'booster.py runtime-check', '--language'),
+            (['schema-status'], 'booster.py schema-status', '--root'),
+        )
+        for operands, label, required in cases:
+            with (
+                self.subTest(operands=operands),
+                patch.object(sys, 'argv', ['neutral-wrapper.py', *operands]),
+                patch.object(sys, 'orig_argv', ['python', '-m', 'neutral_driver']),
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                b.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            diagnostic = stderr.getvalue()
+            self.assertTrue(diagnostic.startswith(f'usage: {label} '))
+            self.assertEqual(diagnostic.splitlines()[-1],
+                             f'{label}: error: the following arguments are required: {required}')
+            self.assertNotIn('neutral-wrapper', diagnostic)
+            self.assertNotIn('neutral_driver', diagnostic)
+
+
 class GuidanceTests(unittest.TestCase):
     def test_administrator_assessment_is_bounded_and_not_automatic(self):
         # Text-contract regression, not execution with administrator privileges.
