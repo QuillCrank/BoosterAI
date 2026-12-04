@@ -1568,6 +1568,32 @@ class InitializerHelpCliTests(unittest.TestCase):
 
 
 class WorkspaceInitRootCliTests(unittest.TestCase):
+    def test_selected_workspace_init_requires_complete_option_names(self):
+        value = 'neutral-option-value'
+        root = ['--root', 'selected-project']
+        leftovers = 'unrecognized arguments. Use --help for usage.'
+        cases = (
+            ([f'--roo={value}'], 'the following arguments are required: --root'),
+            ([*root, f'--records-existin={value}'], leftovers),
+            ([*root, '--create-record'], leftovers),
+            ([*root, f'--schem={value}'], leftovers),
+        )
+        for flags, diagnostic in cases:
+            with (
+                self.subTest(flags=flags),
+                patch.object(sys, 'argv', ['booster.py', 'workspace-init', *flags]),
+                patch.object(b, 'workspace_init', side_effect=AssertionError) as initialize,
+                redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
+                self.assertRaises(SystemExit) as error,
+            ):
+                b.main()
+            initialize.assert_not_called()
+            self.assertEqual(error.exception.code, 2)
+            self.assertEqual(stdout.getvalue(), '')
+            self.assertTrue(stderr.getvalue().endswith(f'booster.py workspace-init: error: {diagnostic}\n'))
+            self.assertNotIn(value, stderr.getvalue())
+
     def test_selected_workspace_init_redacts_remaining_arguments(self):
         operand = 'opaque-workspace-operand'
         root = ['--root', 'selected-project']

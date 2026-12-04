@@ -1013,7 +1013,7 @@ def main(*, _owns_stdout=False):
     schema_status_parser = sub.add_parser('schema-status', exit_on_error=False)
     schema_status_parser._fixed_help_diagnostics = True
     schema_status_parser.add_argument('--root', required=True, action='append')
-    workspace = sub.add_parser('workspace-init', exit_on_error=False)
+    workspace = sub.add_parser('workspace-init', allow_abbrev=False, exit_on_error=False)
     workspace._fixed_help_diagnostics = True
     workspace.add_argument('--root', required=True)
     workspace.add_argument('--records-existing', action='append')
