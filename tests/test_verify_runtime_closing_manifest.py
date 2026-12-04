@@ -6,6 +6,7 @@ from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import runpy
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -15,6 +16,40 @@ from repo_temp import ROOT, workspace
 
 VERIFIER = Path("plugins/booster-ai/verify_runtime_a84e3f19.py")
 SOURCE_COMMIT = "1" * 40
+
+
+class VerifyRuntimeProgramNameTests(unittest.TestCase):
+    def test_parser_program_name_matches_direct_and_embedded_invocation(self):
+        main = runpy.run_path(str(ROOT / VERIFIER))["main"]
+        verify = Mock(side_effect=AssertionError("parser-only invocation reached verification"))
+        launcher = "inert-verifier-launcher.py"
+        cases = (
+            (["--help"], 0),
+            (["--help=sample-argument"], 2),
+            (["--source-root"], 2),
+            (["--unknown=sample-argument"], 2),
+        )
+        for arguments, code in cases:
+            with self.subTest(arguments=arguments):
+                streams = []
+                for name in (VERIFIER.name, launcher):
+                    with (
+                        patch.object(sys, "argv", [name, *arguments]),
+                        patch.dict(main.__globals__, verify_runtime=verify),
+                        redirect_stdout(StringIO()) as stdout,
+                        redirect_stderr(StringIO()) as stderr,
+                    ):
+                        with self.assertRaises(SystemExit) as error:
+                            main(arguments)
+                    self.assertEqual(error.exception.code, code)
+                    streams.append((stdout.getvalue(), stderr.getvalue()))
+                self.assertEqual(streams[0], streams[1])
+                output, errors = streams[1]
+                self.assertEqual(errors if code == 0 else output, "")
+                usage = output if code == 0 else errors
+                self.assertTrue(usage.startswith(f"usage: {VERIFIER.name} "), usage)
+                self.assertNotIn(launcher, usage)
+        verify.assert_not_called()
 
 
 class VerifyRuntimeClosingManifestTests(unittest.TestCase):

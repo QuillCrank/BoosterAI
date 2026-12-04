@@ -235,7 +235,7 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
 
 def main(argv=None):
     """Print one JSON result and exit nonzero when verification cannot complete."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="verify_runtime_a84e3f19.py", description=__doc__)
     parser.add_argument("--expected-manifest-sha256")
     parser.add_argument("--source-root", help="absolute checkout containing the reviewed plugin package")
     parser.add_argument("--checkout-root", help="absolute checkout containing the current source files")
