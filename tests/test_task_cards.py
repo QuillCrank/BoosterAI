@@ -582,6 +582,30 @@ class TaskCardWindowsPathTests(unittest.TestCase):
 
 
 class TaskCardStdinTests(unittest.TestCase):
+    def test_real_cli_redacts_extra_arguments_before_reading_stdin(self):
+        """Both modes reject extra arguments before observing caller input."""
+        marker = "INERT_TASK_CARD_SELECTOR_SAMPLE"
+        diagnostic = b"error: unexpected arguments. Use --help for usage."
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts/task_cards_a61e2c97.py")]
+        for args in (("generate", marker), ("validate", "--unused=" + marker),
+                     ("generate", "--", marker), ("--", "validate", marker)):
+            with self.subTest(args=args), subprocess.Popen(
+                [*command, *args], cwd=ROOT, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            ) as process:
+                try:
+                    # Leave the empty input pipe open until the command exits.
+                    self.assertEqual(process.wait(timeout=15), 2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    self.fail("extra arguments waited for stdin")
+                self.assertEqual(process.stdout.read(), b"")
+                errors = process.stderr.read()
+                self.assertNotIn(marker.encode("ascii"), errors)
+                self.assertTrue(errors.rstrip().endswith(diagnostic))
+
     def test_real_cli_reads_utf8_independent_of_locale(self):
         owner = "M\u00fcnchen"
         task = task_slice("review", owner=owner, writes={"work/caf\u00e9.py": owner})

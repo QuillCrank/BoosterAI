@@ -2,8 +2,9 @@
 
 ## When to load this workflow
 
-Load this workflow when choosing, revising, or recovering the next executable
-slice of an authorized software task. Use the current request, existing
+Use the matching headings linked from [the canonical skill](../SKILL.md#load-only-the-applicable-material)
+when choosing, revising, or recovering the next executable slice. Do not load
+optional card, machine-plan or cooperative-helper sections for unrelated work. Use the current request, existing
 algorithm, scoped evidence, and file ownership to select the next slice and its
 [real-test contract](#real-test-contract). If a consequential product decision
 still blocks selection after reviewing the existing records, requirements,

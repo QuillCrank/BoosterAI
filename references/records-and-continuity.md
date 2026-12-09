@@ -1,19 +1,20 @@
 # Records, continuity and unavailable skills
 
-Load this workflow at the start of each BoosterAI turn and when retaining an authorized source message, preparing a handoff, or reconciling interrupted work.
+The canonical startup checks are in [BoosterAI](../SKILL.md#start-or-resume). Load the matching continuity section below before its affected action; there is no unconditional full-reference read.
 
 Before taking a dependent step or dispatching work, check the applicable current instructions and skill, the project record and latest checkpoint, and authorized relevant message records and behavior notes. Confirm active ownership through supported, bounded host readback. Report an inaccessible source or unconfirmed owner as unobserved and defer only the work that depends on it. Preserve original records and reconcile uncertain prior effects before retrying. Keep work affected by STOP, denial or refusal stopped across retries and alternate routes. Continue independent authorized work within the existing approval boundaries, including separate approval for root-instruction changes.
 
-Use supported host readback to match an incoming item to its source and record its position in the recipient task. Record any active or terminal state at inspection separately from evidence of receipt, observed action and completed response.
+## Current work and closure
 
-To review old repetition, run `python -I -S -B scripts/records_preview_86e2b407.py --root PROJECT`.
+Use `TODO.md` as the single current work list and keep exactly one current entry per task ID. An active entry has at most three fields: `Goal`, `Next`, and `Blocker` only if an actual blocker prevents the next action. Each field is a single line of at most 160 Unicode characters, excluding the label; do not add timestamps, status narratives, repeated test output or a running history. Update the same entry only when a field changes or the item closes. Unchanged retries, polling, elapsed time and no-op resumes produce zero record writes. If a required source is unreadable, capture the concrete blocker only on the directly affected item. Use the existing algorithm for responsibilities and dependencies, not a copy of the current TODO status. When a real handoff is needed, update the existing checkpoint and link to the current TODO instead of copying it; keep only the additional context needed to resume safely.
 
-Keep three scopes separate:
-- Private coordinator notes: commitments and personal follow-up only. Read only with the authorized owner; never copy their contents into public skills or project prompts.
-- Central shared rules: reusable project-independent conventions only, not project task histories.
-- Project records: algorithm, current status, single backlog, decisions and evidence stay with the project. Reuse existing files and preserve prior content.
+Once real acceptance is verified, check the same TODO entry. Replace its active fields with one result sentence of at most 200 Unicode characters, followed by exactly one primary Markdown link to the actual acceptance test or verified commit (the link does not count toward the sentence limit). Do not add a separate closeout file, daily row or checkpoint for the same event. This is the default for every closure. Preserve required evidence at its source, including historical decisions, ownership, protected reconciliation and authorization, security restrictions and STOP. Necessary distinct recovery, authorization and acceptance facts are not routine status and keep their existing requirements.
 
-Minimum handoff: goal; scope revision; last real-verified slice and evidence; current owner and active run/message IDs; ambiguous effects; exact blocker; next command/action; required target/permissions; scratch items retained. Do not repeat completed work after a restart. A Markdown ACTIVE label is not a live process or lock: verify via supported host tools before changing ownership.
+For read-only repetition checks, follow [Read-only TODO preview](#read-only-todo-preview).
+
+## Read-only TODO preview
+
+To review old repetition, run `python -I -S -B scripts/records_preview_86e2b407.py --root PROJECT`. This reads only the root `TODO.md` and reports line numbers and an input digest, without writing a report or changing any record. It flags only short, standalone unchecked rows with identical content, excluding line endings, within the same heading. Older prose, similar wording, evidence and protected records remain outside the preview. Recheck the source digest, task identity and ownership before proposing any change. Preserve decisions and acceptance evidence and avoid age-based pruning, automatic apply or deletion. Review at an existing handoff or closeout if repetition obstructs work.
 
 ## Authorization scope
 
@@ -30,9 +31,24 @@ evidence recoverable while minimizing duplication of private content.
 
 Honor a user's valid, sufficiently scoped authorization for a batch of routine related actions without repeatedly requesting the same approval. Batch authorization applies only within the granted scope and time; it does not create access, override an explicit refusal or replace a genuinely mandatory action-time confirmation. Record such exceptions and obtain any required confirmation for the concrete action at the required time. Never fabricate an approval or bypass a security or access denial. Continue independent authorized work while the affected action is blocked.
 
+## Handoff and reconciliation
+
+Use supported host readback to match an incoming item to its source and record its position in the recipient task. Record any active or terminal state at inspection separately from evidence of receipt, observed action and completed response.
+
+To review old repetition, run `python -I -S -B scripts/records_preview_86e2b407.py --root PROJECT`.
+
+Keep three scopes separate:
+- Private coordinator notes: commitments and personal follow-up only. Read only with the authorized owner; never copy their contents into public skills or project prompts.
+- Central shared rules: reusable project-independent conventions only, not project task histories.
+- Project records: algorithm, current status, single backlog, decisions and evidence stay with the project. Reuse existing files and preserve prior content.
+
+Minimum handoff: goal; scope revision; last real-verified slice and evidence; current owner and active run/message IDs; ambiguous effects; exact blocker; next command/action; required target/permissions; scratch items retained. Do not repeat completed work after a restart. A Markdown ACTIVE label is not a live process or lock: verify via supported host tools before changing ownership.
+
 A single executor owns serial critical-path code and live input. Use separate helpers only for genuinely independent work with bounded output and distinct files. Integrate their result before dependent work. Message accepted, received, run started, change delivered and target accepted are different facts. Do not create a hierarchy of approval roles for ordinary engineering.
 
 Continuity means progressing during the available turn and preserving restartable state. Use existing authorized completion notifications or schedules when available; do not create duplicate watchers or imply a missing event hook exists. If the host cannot wake/resume, disclose the limitation and provide the next supported entry point. A failed notification does not invalidate a successful product test, nor does a successful callback prove it.
+
+## Deferral and context recovery
 
 Keep the product critical path moving. Record nonblocking side work and
 unresolved negative results in the existing TODO, checklist, or other

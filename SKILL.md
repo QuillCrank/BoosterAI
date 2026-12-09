@@ -11,11 +11,45 @@ Write all BoosterAI project files and packaged content in English, including sou
 
 ## Start or resume
 
-1. At the start of every work turn, read and apply the current rules, this skill and the user's request. Before selecting, starting or dispatching work, follow [records and continuity](references/records-and-continuity.md) to review the current project records, authorized relevant message records, behavior notes and latest checkpoint. Verify the current owner and actual running jobs. Name any applicable source you did not read or could not use. Hold only work that depends on the missing context.
-2. State the observable acceptance result, actual target environment, non-goals, allowed changes, and known permissions. Record the authorization source, scope, target and known limits in the existing project record; reuse valid batch authorization while preserving mandatory action-time approvals. Make routine reversible technical choices yourself. Do not ask “continue?” after each normal step. This skill cannot waive mandatory confirmations, create access, override STOP, or authorize a new external commitment.
-3. Check skill availability by reading this file and needed resources. If inaccessible or incompatible, report `BOOSTERAI_UNAVAILABLE: reason; affected capability; safe next action` through the current user channel. Distinguish installed, discoverable, readable, executable, and exercised. Never silently claim the skill ran. The host must detect a completely missing skill; absent instructions cannot execute their own notification.
-4. Read [the operating algorithm](references/operating-algorithm.md), then update the existing algorithm at the requested level of detail. Expand only the next executable slice fully. Use a single execution owner for a serial/shared-target critical path. When the user, host and available capacity permit, parallelize independent useful work efficiently with non-overlapping ownership; do not create duplicate or speculative jobs.
-5. For a task-card plan, explicitly select the current source graph and decompose every node into the smallest independently executable slices. Where the bundled narrow Mermaid profile fits, extract its actual nodes and control transitions from the source first; keep alternative branches and loops distinct from unconditional dependencies. Mark missing details and ambiguous decomposition unresolved. Each executable slice needs inputs, outputs, file owners, dependencies, acceptance and a real-target test. Compare the entire selected source and its slices against the cards, then check dependencies and declared write conflicts before releasing work. An incomplete or contradictory plan is not executable. Planning helpers do not execute tasks or authenticate test results. Preserve the existing algorithm as the source of truth and do not infer the current graph from all historical tables.
+Read this skill, the user's request, and the current applicable project and host rules. Check the relevant project record, latest checkpoint, authorized relevant messages and behavior notes, and confirm the current owner and running jobs with supported host readback before selecting, starting or dispatching dependent work. A recorded ACTIVE label is not a live process or lock. Identify an unread source or unconfirmed owner as unobserved; hold only the dependent action.
+
+Identify the observable result, actual target, non-goals, allowed changes and applicable authorization. Preserve STOP, denials, access boundaries and action-time approvals across retries and alternate routes. Keep ambiguous effects stopped until reconciled. Record new or changed grants in the existing authorized record, not a new ledger. Routine reversible choices do not need repeated approval. Never treat an input receipt or a readiness result as acceptance or authority.
+This skill cannot waive mandatory confirmations, create access, override STOP, or authorize a new external commitment.
+
+Check that the exact skill and required resources are usable. For an inaccessible or incompatible required resource, report `BOOSTERAI_UNAVAILABLE: reason; affected capability; safe next action` in the current user channel; continue independent permitted work. Distinguish installed, discoverable, readable, executable and exercised. A missing skill must be detected by the host.
+
+### Load only the applicable material
+
+The checks above always apply; [the operating algorithm](references/operating-algorithm.md) and [records and continuity](references/records-and-continuity.md) are not an automatic startup bundle. Apply every matching row before its affected action, in dependency order. When several actions match, load the union of their required sections once. In a known reference, read only the named heading through the next heading at the same or higher level, including subordinate headings. An unqualified link means the whole reference. Follow linked sections when the step depends on them. Reuse unchanged material in the current context; reload it if instructions, scope, ownership, target, evidence or revision change. If you cannot reliably identify the required section, read the relevant full file; a missing requirement cannot be treated as optional.
+
+| When | Read before acting |
+| --- | --- |
+| Choose, change or recover an executable slice | **Algorithm format**, **Dynamic revisions** and **Real-test contract**. |
+| Build or dispatch source-derived task cards | In addition to the executable-slice material, read **Source-derived control-flow drafts** and **Source-complete task cards**. |
+| Need machine-readable plans or cooperating claims | **Optional machine-readable plan** or **Optional cooperative continuity helpers**, as needed. |
+| Transfer work, reconcile interruption or verify delivery | **Handoff and reconciliation** and the host integration reference's **Observe the selected interface** and **Reconcile the outgoing scope** when attribution depends on the host. |
+| Preview possible TODO repetition without writing | **Read-only TODO preview**. |
+| Update an existing TODO entry | **Current work and closure**. |
+| Close a TODO after real acceptance | **Current work and closure**. |
+| Start, dispatch or reach a safe step boundary in Codex | **Codex quota checkpoint** in the host integration reference. |
+| Retain originals or apply a new, changed or disputed grant | **Authorization scope** before retention or the affected action. |
+| Defer a nonblocking issue or recover noisy context | **Deferral and context recovery**. |
+
+For a status-only turn with no selected or changed slice, do not load the algorithm or retention workflow merely because the turn started. All other applicable rules and conditional references below still apply, including engineering, workspace, harness, archive, cleanup, privacy and independent acceptance. Do not defer a condition that applies just to make the context smaller.
+
+## R05 minimal project records
+
+Use the existing `TODO.md` as the single current work list. Maintain exactly one current entry per task ID, with a goal, a next action and a blocker only when one exists. Update that entry in place. If none of those facts changed, write zero status records, including on retries, polling and no-op resumes. Do not repeat status in the algorithm, checkpoint or daily log.
+
+After real acceptance, close the same TODO with one sentence of at most 200 characters and exactly one primary link to the actual acceptance test or verified commit. Apply this default to every project and closure. Keep required evidence at its source. Follow the field limits and read-only preview in the Current work and closure section of the records and continuity workflow.
+
+Missing process evidence holds only work that directly depends on it. Preserve existing records, protected reconciliation and authorization, security restrictions, STOP and real product acceptance.
+
+## Codex quota checkpoint
+
+Before new work or dispatch and at a safe step boundary, apply the canonical Codex quota checkpoint in the host integration reference. A fresh, same-account weekly window takes priority; use the five-hour window only when the weekly window is unavailable. For verified credits below 2,000, the selected window triggers a checkpoint at 3% weekly or 8% five-hour remaining or lower if verified evidence rules out an applicable free banked reset. The free reset thresholds remain 2% weekly and 4% five-hour, subject to exact approval and evidence. If usable quota or credit evidence is unavailable, continue authorized work, including from a quota-only checkpoint, without assuming a balance.
+
+The one authorized account-wide executor owns redemption and the shared durable receipt. Other tasks signal only. Keep automatic redemption disabled when the host cannot verify exclusive account ownership across devices, exact credit selection or action-time permission. Preserve STOP and existing approvals. For a pending reset receipt, resume only after verified clearance or observed renewal for its original operation. Leave genuinely held or pending scopes out of dispatch and requeue. Keep purchases, paid resets and account, model, speed or settings changes outside this workflow.
 
 ## Requirement 40: clarify only blocking product ambiguity
 
@@ -75,7 +109,7 @@ Respect dependencies and file ownership. Schedule potentially conflicting work i
 
 Apply [in-flight message routing](references/in-flight-messages.md) through the host's supported message and subagent tools. Receipt, dispatch, execution and verified integration are distinct states; the skill alone does not create a message listener or spawn agents.
 
-Use [host integration and evidence](references/host-adapter.md) when selecting a supported host interface or checking delivery, hook and run evidence.
+Use [host integration and evidence](references/host-adapter.md) and read only the relevant named sections: **Observe the selected interface** for receipt and delivery; **Reconcile the outgoing scope** for a handoff; **Keep execution with its owner** for live run ownership; **Accept a native adapter only on observed effects** for native hook acceptance; and the specific scheduler/Dispatcher section for those operations.
 
 Use [independent acceptance](references/independent-acceptance.md) at the close of each work turn and after a review-driven repair. Give a fresh reviewer only the acceptance scope and exact target.
 

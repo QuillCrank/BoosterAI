@@ -44,6 +44,104 @@ permission blocks work, assess the exact operation, the least privilege needed,
 the expected benefit and the risks. Obtain any mandatory action-time approval
 through the supported path.
 
+## Codex quota checkpoint
+
+Before beginning new work, making a Dispatcher reservation, or attempting its
+actual host create or send, read the current quota. Repeat the check at a safe
+step boundary. Read `account/rateLimits/read` through the authorized active Codex
+App Server session or the host's supported read-only equivalent. Attribute the
+response to the same authorized account, host, session and task title. For an
+outbound action, establish that relationship for its intended scope. The current
+account's response supplies no proof about an unrelated recipient or account.
+
+Prefer `rateLimitsByLimitId.codex`. Use the legacy `rateLimits` view when the
+per-limit view is unavailable and the legacy bucket identifies Codex. Identify
+the weekly and five-hour windows by `windowDurationMins` of 10,080 and 300.
+Check an active window's `resetsAt` and compute remaining percent as 100 minus
+`usedPercent`. Use the finite balance in `credits.balance` and the earned-reset
+bank's `rateLimitResetCredits.availableCount`. The reset detail list may be null
+when the count is known. A missing count, an expired window or an absent balance
+is unavailable evidence.
+
+Through the packaged `dispatcher_startup_28a6d5c1.py quota-check` entry from the
+confirmed project root, pass one JSON object on stdin. `expected` is the host's
+authorized scope with `client: "codex"`, `hostId`, `accountId`, `sessionId` and
+`title`. `observation` holds its independently attributed `scope`, the Unix
+`observedAt` receipt time in seconds, and the original App Server `result`.
+`checkpointed` is true only when the existing work record already has a quota
+hold for that scope. Read the result immediately, within 60 seconds. The helper
+checks project STOP and evaluates the supplied observation. The authorized host
+is responsible for the read, scope attribution and the following actions.
+
+With verified credits strictly below 2,000, use a fresh active weekly window
+for the quota checkpoint. Use an active five-hour window only when no usable
+weekly window is available. When verified evidence shows that no free banked
+credit covers the selected window, checkpoint and enter IDLE at 3% weekly or
+8% five-hour remaining or lower. Use the count of zero or a complete verified
+coverage inventory to establish absence. A positive count or a `codexRateLimits`
+type alone cannot establish per-credit coverage.
+
+After the checkpoint checks pass, evaluate verified reset coverage of each
+active window independently. A covered window can qualify at 2% weekly or
+4% five-hour remaining or lower. Select at most one exact approved credit
+even if both windows qualify. The existing same-account permissions, executor,
+store and receipt requirements still apply.
+
+The trusted host adapter may supply `observation.resetAuthority` with
+`coverageByCreditId` (each verified free credit's active durations),
+`assistantAllowed` (the observed Codex **Allow your assistant to use resets**
+setting), `customerApproved`, `approvedCreditId`, `accountWideExecutor` (the
+trusted sole writer session), `accountStore` (the exact authoritative local
+database path), and `accountReceipt` from the account store readback. Verify
+these from the same current authorized account and scope.
+Caller assertions or task titles supply no authorization. The Desktop quota
+read may omit the setting and coverage. A tool that accepts only an idempotency
+key cannot select the approved credit. Keep automatic redemption disabled on
+those routes. The project Dispatcher can forward a signal, but its project
+SQLite and reservations do not establish a single writer for the account.
+
+- `CHECKPOINT_REQUIRED`: at a safe boundary, write one short checkpoint in the
+  existing TODO or work checkpoint and end the turn. Prevent new dispatch and
+  requeue from that scope. Confirm the actual task is idle through host readback
+  before claiming IDLE. Preserve existing reservations and reconcile prior effects.
+- `QUOTA_HOLD`: fresh evidence confirms the quota hold. Do not dispatch or requeue.
+- `QUOTA_UNKNOWN`: continue ordinary authorized work without quota telemetry,
+  including from a quota-only checkpoint when its hold is no longer confirmed.
+  An older helper’s `WAIT_FOR_QUOTA_EVIDENCE` is likewise not a hold by itself.
+  An unknown value is not a measured balance.
+- `RESET_CANDIDATE`: signal the designated account-wide executor. Other tasks
+  must not make a reset request or create a reservation. `RESET_PERMISSION_REQUIRED`
+  and `RESET_AUTOMATION_DISABLED` leave redemption unavailable.
+- `RESET_PENDING` and `RESET_RECEIPT_UNVERIFIED`: hold dispatch and resume
+  until the authoritative account store resolves the outstanding operation.
+- `RESUME_ELIGIBLE`: resume the original checkpoint only with current host
+  authority, no STOP and no stricter hold. Preserve original reservation identity.
+- `QUOTA_CLEAR`: ordinary authority, STOP and service limits still apply.
+  `STOPPED` always preserves STOP.
+
+The account executor uses `codex_banked_reset_741c9e25.execute` only with a
+verified host adapter and the existing shared account-wide SQLite store. Its
+reservation commits one unresolved receipt per account, including the exact
+credit, UUID idempotency key and pre-reset windows, before any RPC. Two due
+windows covered by a full credit use one operation. Re-read account, STOP,
+consent, the original credit and window identities immediately before the exact
+`account/rateLimitResetCredit/consume` request. Pass both `creditId` and the
+persisted `idempotencyKey`. A timeout or process loss keeps the receipt held.
+Recovery checks the original accepted receipt or retries only with the same
+credit and key while the same operation is still eligible. An acknowledgement
+alone leaves the account held until a fresh read observes the affected windows
+renewed. With Unix-second observations, the renewal read must be from a later
+second than acknowledgement. Read the account via `receipt_status` immediately
+before dispatch or resume on a connection without an open transaction when
+account-wide redemption is configured, and pass
+its observed `clear`, `pending` or `unknown` as `accountReceipt`. A fresh quota
+decision cannot bypass an unresolved account receipt.
+Use the existing TODO checkpoint for work status and keep receipt fields in the
+authorized account store. Leave paid resets, purchases and settings changes out
+of the route. The shipped helper supplies no native reset transport.
+See [App Server reset methods](https://learn.chatgpt.com/docs/app-server#8-earned-rate-limit-resets-chatgpt)
+and [How resets work in Codex](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex).
+
 ## Keep execution with its owner
 
 The host owns user authorization, exact target selection, agent/file ownership

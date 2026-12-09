@@ -945,6 +945,18 @@ class _BoosterSubcommandParser(argparse.ArgumentParser):
     _fixed_later_self_check = False
     _fixed_attached_long_help = False
 
+    _preserve_runtime_values = False
+
+    def _get_values(self, action, arg_strings):
+        """Keep an attached literal "--" in runtime-check scalar options."""
+        if (self._preserve_runtime_values and action.option_strings
+                and action.nargs is None and arg_strings == ['--']):
+            # Older argparse drops this token even when it is the option value.
+            value = self._get_value(action, arg_strings[0])
+            self._check_value(action, value)
+            return value
+        return super()._get_values(action, arg_strings)
+
     def _parse_optional(self, arg_string):
         """Route value-bearing help abbreviations through normal help validation."""
         if self._fixed_attached_long_help and arg_string.startswith(('--h=', '--he=', '--hel=')):
@@ -1010,6 +1022,7 @@ def main(*, _owns_stdout=False):
     validate_parser._fixed_validate_help = True
     validate_parser.add_argument('plan')
     runtime = sub.add_parser('runtime-check')
+    runtime._preserve_runtime_values = True
     runtime.add_argument('--language', choices=('python', 'dotnet'), required=True, action='append')
     runtime.add_argument('--observed-version', action='append')
     runtime.add_argument('--requested-version', action='append',

@@ -438,11 +438,13 @@ def main(argv=None, *, _owned_stdout=None, _standalone=False):
     )
     parser.add_argument("mode", choices=("generate", "validate"))
     try:
-        args = parser.parse_args(argv)
+        args, unknown = parser.parse_known_args(argv)
     except argparse.ArgumentError as error:
         message = ("invalid Task Cards mode. Use --help for usage."
                    if error.argument_name == "mode" else str(error))
         parser.error(message)
+    if unknown:
+        parser.error("unexpected arguments. Use --help for usage.")
     try:
         if _standalone and sys.stdin is None:
             raise ValueError("unable to read stdin")

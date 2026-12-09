@@ -21,6 +21,32 @@ spec = importlib.util.spec_from_file_location('booster', ROOT / 'scripts/booster
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
+
+class RuntimeCheckLiteralOptionTests(unittest.TestCase):
+    def test_attached_double_dash_uses_normal_runtime_diagnostics(self):
+        command = [sys.executable, '-I', '-S', '-B', str(ROOT / 'scripts/booster.py'),
+                   'runtime-check']
+        error = {'error': 'version must be a stable numeric major.minor or major.minor.patch'}
+        cases = (
+            ('--language=python', '--requested-version=--'),
+            ('--language=dotnet', '--observed-version=--'),
+            ('--language=python', '--requested-version=--', '--requested-version=--'),
+        )
+        for arguments in cases:
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([*command, *arguments], cwd=ROOT,
+                                        capture_output=True, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, b'')
+                self.assertEqual(json.loads(result.stdout), error)
+        result = subprocess.run([*command, '--language=--', '--help'], cwd=ROOT,
+                                capture_output=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, b'')
+        self.assertTrue(any(message in result.stderr
+                            for message in (b'invalid choice', b'invalid arguments')))
+
+
 def plan():
     return {'revision':'r1','goal':'visible value','next':'a','nodes':[{'id':'a','owner':'one','depends_on':[], 'status':'planned','acceptance':'value is visible','target':'real-terminal','revision':'r1'}]}
 
