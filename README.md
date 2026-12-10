@@ -1,13 +1,79 @@
 # BoosterAI
 
-A portable instruction skill for incremental, evidence-driven software delivery. It organizes work without pretending that more agents, a green build, or a status file constitute working software.
+BoosterAI is a coding-agent skill and Python harness for delivering software in small steps and checking each step against real acceptance evidence.
+
+## Quick start
+
+### Install the Codex plugin
+
+Use a reviewed BoosterAI checkout and a Codex CLI that supports plugins. From
+the checkout root, use `codex plugin marketplace list` to verify the source
+of `booster-ai-local`. If it is absent, register the reviewed checkout.
+
+```sh
+codex plugin marketplace add ./
+```
+
+Once the marketplace points to the reviewed checkout, install the plugin.
+
+```sh
+codex plugin add booster-ai@booster-ai-local
+```
+
+Start a new Codex session in your authorized project and select
+`booster-ai-workflow` from `booster-ai@booster-ai-local`.
+[Codex plugin commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-plugin)
+
+### Use the checkout manually
+
+From the BoosterAI checkout root, run this read-only source check with Python
+3.12 or newer.
+
+```sh
+python -I -S -B scripts/booster.py self-check --root .
+```
+
+A successful check reports `valid: true` and `agent_discovery_verified: false`.
+For manual use, ask your coding agent to apply [the checkout skill](SKILL.md) in
+an authorized project. For a Codex session in this checkout, the repository-local
+registration also exposes `$booster-ai`.
+
+## Plugin hooks and controls
+
+The package declares two [Dispatcher hooks](plugins/booster-ai/runtime/hooks/dispatcher.json).
+`SessionStart` handles startup and resume and can provide Dispatcher guidance.
+`Interrupt` receives an active-turn interruption and routes it to the
+project's Dispatcher STOP handling where applicable. The Windows hook
+commands use `py -3.12`; other platforms use `python3`.
+
+Review the bundled hooks in `/hooks` in the CLI, or use **Review hooks** or
+**Settings > Hooks** in the desktop app. Codex can run matching hooks after
+the current definitions are trusted, subject to host policy. Review updated
+hook scripts again when Codex prompts. Hook trust and permission to execute project actions are separate.
+[Codex hook review](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+
+- Disable either bundled hook in the CLI's `/hooks` view.
+- To disable the whole plugin for a trusted project, set the following in that
+  project's `.codex/config.toml`.
+  [Repository plugin settings](https://developers.openai.com/plugins/build/plugins#enable-or-disable-a-plugin-for-a-repo)
+
+  ```toml
+  [plugins."booster-ai@booster-ai-local"]
+  enabled = false
+  ```
+
+- To uninstall the local plugin, run `codex plugin remove booster-ai@booster-ai-local`
+  or choose **Uninstall plugin** in the plugin browser. If you explicitly added
+  the marketplace and no longer need it, remove that registration separately
+  with `codex plugin marketplace remove booster-ai-local`.
+  [Uninstall documentation](https://learn.chatgpt.com/docs/plugins#remove-a-plugin)
+
+## Architecture and verification
 
 The practices BoosterAI brings together are core building blocks of
 **Applied AI Engineering** and **Agentic Systems Architecture**. These
 disciplines focus on turning trained large AI models into reliable systems
 that work in the real world.
-
-## Architecture and verification
 
 BoosterAI brings a skill and an engineering harness together in one portable
 package. The architecture moves procedures into on-demand references and keeps
@@ -29,10 +95,11 @@ router. [Canonical skill](SKILL.md)
   future extension points. They use the same authority, ownership and
   acceptance path.
 
-## Use
-Read `SKILL.md` in your coding agent and explicitly ask it to apply BoosterAI to your authorized project. Product coding uses the Markdown skill and bundled Python standard-library harness together. Agent-specific installation and skill discovery differ; placing this repository on disk does **not** prove that an agent discovers or follows it. No hooks, global configuration, schedulers or other projects are changed by this package.
+## Workflow
 
-For Codex sessions started in this checkout, the repository-local `.agents/skills/booster-ai/SKILL.md` registers `booster-ai` and points to the single canonical root `SKILL.md`. Open or refresh a Codex session in this repository, then invoke `$booster-ai`. This registration is scoped to the checkout; it does not install a user-wide skill. The bundled self-check reports the Python version and hashes of the local canonical source and registration target; matching hashes verify their local relationship, not independent authenticity. Compare a trusted remote revision separately. Actual Codex discovery and a task run must also be verified separately.
+The repository-local registration points to the canonical checkout skill.
+The source check reports their local hashes. Verify the installed package,
+effective skill discovery, hook behavior, and a representative task separately.
 
 The core loop is: current requirement -> smallest executable slice -> implementation -> real target observation -> evidence -> next slice. Revise only affected algorithm nodes when requirements change. Keep one critical-path executor; use helpers only for genuinely independent work. Optional cooperative claims and file-observation planning are described in the operating reference; neither replaces real target acceptance or controls processes that do not participate.
 
