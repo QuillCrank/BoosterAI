@@ -100,15 +100,19 @@ def _read_manifest(manifest_path):
     return raw, manifest_info
 
 
-def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, checkout_root=None):
+def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, checkout_root=None,
+                   *, checkout_scripts_only=False):
     """Check a bounded manifest and every declared runtime file without writes.
 
     The optional reviewed manifest hash binds the checked bytes to the source
     release. Walk without following links and fail on extra files, invalid paths,
     missing files, changed content, or resource limits. Return relative paths
     only. An optional source root checks the reviewed plugin package. A separate
-    checkout root checks its current source files. Errors never trigger repair.
+    checkout root checks its source files. Limit that comparison to packaged
+    scripts with checkout_scripts_only. Errors never trigger repair.
     """
+    if checkout_scripts_only and checkout_root is None:
+        raise ValueError("script checkout comparison requires a checkout root")
     root = Path(runtime)
     if not stat.S_ISDIR(_regular(root).st_mode):
         raise ValueError("runtime directory is unavailable")
@@ -199,8 +203,16 @@ def verify_runtime(runtime, expected_manifest_sha256=None, source_root=None, che
     checkout_mismatches = []
     if checkout_root is not None:
         checkout_files = sorted(files.keys() - {"AGENTS.md", "README.md"})
+        if checkout_scripts_only:
+            checkout_files = [name for name in checkout_files if name.startswith("scripts/")]
         for name in checkout_files:
-            if _file_digest(checkout_root, name) != files[name]:
+            try:
+                digest = _file_digest(checkout_root, name)
+            except FileNotFoundError:
+                if not checkout_scripts_only:
+                    raise
+                digest = None
+            if digest != files[name]:
                 checkout_mismatches.append(name)
         checkout_match = bool(checkout_files)
 
@@ -239,10 +251,13 @@ def main(argv=None):
     parser.add_argument("--expected-manifest-sha256")
     parser.add_argument("--source-root", help="absolute checkout containing the reviewed plugin package")
     parser.add_argument("--checkout-root", help="absolute checkout containing the current source files")
+    parser.add_argument("--checkout-scripts-only", action="store_true",
+                        help="compare packaged scripts only (requires --checkout-root; CRLF normalized to LF)")
     args = parser.parse_args(argv)
     try:
         runtime = Path(__file__).resolve().parent / "runtime"
-        result = verify_runtime(runtime, args.expected_manifest_sha256, args.source_root, args.checkout_root)
+        result = verify_runtime(runtime, args.expected_manifest_sha256, args.source_root, args.checkout_root,
+                                checkout_scripts_only=args.checkout_scripts_only)
     except CheckoutMismatchError as error:
         print(json.dumps({
             "status": "INVALID",

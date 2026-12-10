@@ -34,7 +34,7 @@ jobs:
         shell: bash
         run: |
           python -I -S -B - <<'PY'
-          import os, re, stat, subprocess, tempfile
+          import json, os, re, stat, subprocess, tempfile
           from pathlib import Path
 
           repositories = {
@@ -73,6 +73,38 @@ jobs:
                                        text=True, check=True).stdout.strip()
               if checked != revision:
                   raise ValueError('checkout differs from the requested revision')
+
+              # The checked-in package can lag the working source. Fetch only its reviewed source object.
+              manifest_name = 'plugins/booster-ai/runtime/manifest.json'
+              entry = subprocess.check_output(['git', 'ls-tree', '-z', revision, '--', manifest_name],
+                                              cwd=root, env=environment)
+              match = re.fullmatch(rb'100(?:644|755) blob ([0-9a-f]{40})\t' +
+                                   re.escape(manifest_name.encode('ascii')) + b'\0', entry)
+              if match is None:
+                  raise ValueError('package manifest is not a regular Git file')
+              object_id = match[1].decode('ascii')
+              size = subprocess.check_output(['git', 'cat-file', '-s', object_id], cwd=root, env=environment)
+              if int(size) > 1024 * 1024:
+                  raise ValueError('package manifest exceeds the size limit')
+              raw = subprocess.check_output(['git', 'cat-file', 'blob', object_id], cwd=root, env=environment)
+
+              def unique_object(pairs):
+                  result = dict(pairs)
+                  if len(pairs) != len(result):
+                      raise ValueError('duplicate package manifest key')
+                  return result
+
+              document = json.loads(raw, object_pairs_hook=unique_object)
+              source = document.get('source_commit') if isinstance(document, dict) else None
+              if not isinstance(source, str) or re.fullmatch(r'[0-9a-f]{40}', source) is None:
+                  raise ValueError('invalid package source revision')
+              if source != revision:
+                  subprocess.run(['git', 'fetch', '--depth=1', '--no-tags', 'origin', source],
+                                 cwd=root, env=environment, check=True)
+                  fetched = subprocess.run(['git', 'rev-parse', 'FETCH_HEAD^{commit}'], cwd=root,
+                                           env=environment, capture_output=True, text=True, check=True).stdout.strip()
+                  if fetched != source:
+                      raise ValueError('fetched package source differs from the manifest')
           PY
       - name: Check package and selected tests
         shell: bash
