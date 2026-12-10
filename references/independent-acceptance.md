@@ -4,6 +4,27 @@ Load this workflow at the close of each work turn and after correcting a
 review finding. Use it before closing an acceptance scope or releasing a step
 that depends on that scope.
 
+## Closeout and owned cleanup
+
+At task completion, apply the functional-partials delivery checks to every
+example created or saved. Use the user-delivery workflow to report the verified
+result, any concrete blocker and the next action. Notify only for meaningful
+results, new actionable blockers, unavailable skills or decisions. Claim
+completion only with real evidence for all current acceptance criteria.
+A skill alone cannot guarantee attention, uninterrupted execution, background waking or eventual success.
+
+Read [owned cleanup](owned-cleanup.md) before producing scratch,
+resuming interrupted work or reviewing an owned disposable set. Apply any
+owner-selected project scratch path to process temp and caches. Use `gc-plan`
+and `gc-apply` only under that workflow with a deliberately maintained scratch
+manifest.
+
+Run `python scripts/booster.py self-check` for the bundled, dependency-free
+package contract. Use separate evidence for agent discovery and behavior.
+Use `python scripts/booster.py validate PLAN.json` for optional read-only
+checks of plan structure and evidence fields. Follow the operating algorithm
+to verify the evidence itself and keep the existing project record.
+
 ## Brief a fresh reviewer
 
 Assign a fresh independent reviewer who has not seen the developer's

@@ -6,6 +6,14 @@ project, the selected host, the current owner and plan, and the exact request
 identity. For an executable slice, also identify the allowed effects, current
 revision, permitted target and acceptance test.
 
+## Choose an authorized host
+
+For BoosterAI work, prefer an available, authorized Codex CLI workflow when it is sufficient for the task. Preserve the user's selected host and any active session; do not start a duplicate task merely to change hosts. If the CLI is unavailable or insufficient, use an appropriate authorized alternative and report any material limitation. A rejected action stays rejected across interfaces: use an alternative only for independent permitted work, never to bypass the refusal.
+
+## Assess administrator privileges
+
+When task completion appears to depend on operating-system permissions, assess whether running the specific code with administrator privileges would genuinely resolve the observed limitation. Identify the exact operation, required permission, expected benefit and risks; prefer a non-elevated solution and the least privilege necessary. This assessment does not authorize elevation. Use only a supported, explicitly authorized elevation workflow after any required approval, limited to that operation. Never use administrator privileges to bypass a sandbox, security boundary, denied action or service restriction; elevation does not remove those limits. If elevation is unavailable or unjustified, report the concrete blocker and continue independent authorized work.
+
 ## Observe the selected interface
 
 Inspect the interfaces available to the selected session. On the observed local
@@ -137,8 +145,7 @@ account-wide redemption is configured, and pass
 its observed `clear`, `pending` or `unknown` as `accountReceipt`. A fresh quota
 decision cannot bypass an unresolved account receipt.
 Use the existing TODO checkpoint for work status and keep receipt fields in the
-authorized account store. Leave paid resets, purchases and settings changes out
-of the route. The shipped helper supplies no native reset transport.
+authorized account store. Leave paid resets, purchases and account, model, speed or settings changes out of the route. Keep automatic redemption disabled until the host verifies exclusive account ownership across devices, exact credit selection and action-time permission. The shipped helper supplies no native reset transport.
 See [App Server reset methods](https://learn.chatgpt.com/docs/app-server#8-earned-rate-limit-resets-chatgpt)
 and [How resets work in Codex](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex).
 
