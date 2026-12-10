@@ -385,6 +385,40 @@ class FlowCardTests(unittest.TestCase):
                     ])
 
 
+    def test_cli_reordering_independent_components_keeps_cards_as_drafts(self):
+        """Source order changes provenance without changing unresolved draft cards."""
+        statements = (b"  Z[Review notes] --> Y[Keep notes]\n",
+                      b"  B[Inspect inputs] --> A[Prepare draft]\n")
+        command = [sys.executable, "-I", "-S", "-B",
+                   str(ROOT / "scripts" / "flow_cards_f930b1a6.py"), "drafts"]
+        bundles = []
+        for order in (statements, statements[::-1]):
+            diagram = b"flowchart TD\n" + b"".join(order)
+            document = b"```mermaid\n" + diagram + b"```\n"
+            result = subprocess.run(command, cwd=ROOT, input=document,
+                                    capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, b"")
+            bundle = json.loads(result.stdout)
+            self.assertEqual(bundle["source_sha256"], hashlib.sha256(document).hexdigest())
+            self.assertEqual(bundle["diagram_sha256"], hashlib.sha256(diagram).hexdigest())
+            bundles.append(bundle)
+
+        first, reordered = bundles
+        self.assertNotEqual(first["source_sha256"], reordered["source_sha256"])
+        self.assertNotEqual(first["diagram_sha256"], reordered["diagram_sha256"])
+        self.assertEqual(first["cards"], reordered["cards"])
+        cards = first["cards"]
+        self.assertEqual([card["id"] for card in cards], ["A", "B", "Y", "Z"])
+        self.assertEqual([card["incoming"] for card in cards],
+                         [[edge("B", "A")], [], [edge("Z", "Y")], []])
+        self.assertEqual([card["outgoing"] for card in cards],
+                         [[], [edge("B", "A")], [], [edge("Z", "Y")]])
+        for card in cards:
+            self.assertEqual(card["status"], "UNRESOLVED")
+            self.assertIs(card["execution_allowed"], False)
+            self.assertTrue(GENERAL_UNRESOLVED.issubset(card["unresolved"]))
+
     def test_cli_decodes_utf8_bytes_without_console_codepage_conversion(self):
         """A real CLI process preserves the supplied UTF-8 source and rejects invalid bytes."""
         document = SYNTHETIC_DOCUMENT.replace("A[Inspect]", "A[Inspect café — state]")

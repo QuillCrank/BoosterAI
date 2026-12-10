@@ -145,6 +145,28 @@ class VerifyRuntimeClosingManifestTests(unittest.TestCase):
             "checkout_comparison_complete": True,
         }))
 
+    def test_checkout_reports_only_the_different_member_without_writes(self):
+        """Attribute one stale checkout file while preserving the verified runtime."""
+        runtime = self.manifest_path.parent
+        (self.matching_checkout / "z.py").write_bytes(b"# Stale checkout member\n")
+        paths = (
+            self.manifest_path, runtime / "a.py", runtime / "z.py",
+            self.matching_checkout / "a.py", self.matching_checkout / "z.py",
+        )
+
+        def snapshot(path):
+            info = path.stat()
+            return path.read_bytes(), info.st_dev, info.st_ino, info.st_mtime_ns
+
+        before = {path: snapshot(path) for path in paths}
+        self.assertEqual(self.run_cli(self.matching_checkout), (1, {
+            "status": "INVALID",
+            "error": "checkout source differs: z.py",
+            "checkout_mismatches": ["z.py"],
+            "checkout_comparison_complete": True,
+        }))
+        self.assertEqual({path: snapshot(path) for path in paths}, before)
+
     def test_dot_manifest_path_is_rejected_before_runtime_walk(self):
         manifest = json.loads(self.manifest)
         manifest["files"]["."] = "0" * 64

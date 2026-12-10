@@ -1400,6 +1400,53 @@ def runtime_check(language, observed_version=None, requested_version=None):
             'runtime_changed': False, 'product_acceptance_verified': False}
 
 
+def _runtime_package_identity():
+    """Report local package metadata for this script, without claiming host selection."""
+    script = Path(__file__).absolute()
+    if Path(*script.parts[-3:]) != Path('runtime/scripts/booster.py'):
+        return {}
+
+    def read(relative, limit):
+        def signature(info):
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+        path = checked(root, relative)
+        original = path.lstat()
+        require(stat.S_ISREG(original.st_mode), 'package file is unavailable')
+        with path.open('rb', buffering=0) as stream:
+            opened = os.fstat(stream.fileno())
+            require(stat.S_ISREG(opened.st_mode) and opened.st_size <= limit,
+                    'package file is invalid or too large')
+            require(signature(opened) == signature(original), 'package file changed')
+            data = stream.read(opened.st_size + 1)
+            current = os.fstat(stream.fileno())
+        require(len(data) == opened.st_size and signature(opened) == signature(current)
+                == signature(path.lstat()), 'package file changed')
+        return data
+
+    try:
+        root = checked_root(script.parents[2], 'plugin')
+        raw = read('runtime/manifest.json', 1024 * 1024)
+        manifest = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_json_object,
+                              parse_constant=reject_json_constant)
+        descriptor = json.loads(read('.codex-plugin/plugin.json', 1024 * 1024).decode('utf-8'),
+                                object_pairs_hook=unique_json_object, parse_constant=reject_json_constant)
+        require(isinstance(manifest, dict) and set(manifest) == {'format', 'files', 'source_commit'},
+                'package manifest is invalid')
+        version = descriptor['version']
+        source_commit = manifest['source_commit']
+        require(descriptor['name'] == 'booster-ai' and re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}', version)
+                and manifest['format'] == 'boosterai-plugin-runtime-v1'
+                and re.fullmatch(r'[0-9a-f]{40}', source_commit), 'package identity is invalid')
+        entry = read('runtime/scripts/booster.py', 8 * 1024 * 1024)
+        require(manifest['files']['scripts/booster.py'] == hashlib.sha256(entry).hexdigest(),
+                'package does not match this script')
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return {}
+    return {'package': {'version': version, 'manifest_sha256': hashlib.sha256(raw).hexdigest(),
+                        'source_commit': source_commit}}
+
+
 def _runtime_output_unavailable():
     diagnostic = sys.stderr
     if diagnostic is not None:
@@ -1595,6 +1642,7 @@ def main(*, _owns_stdout=False):
             if sys.stdout is None:
                 return _runtime_output_unavailable()
             result = runtime_check(languages[0], observed_version, requested_version)
+            result.update(_runtime_package_identity())
         elif args.command == 'schema-status':
             roots = args.root
             if roots == [[]]:

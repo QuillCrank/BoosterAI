@@ -138,7 +138,8 @@ def _decode_metadata_json(raw):
                       parse_int=bounded_integer)
 
 
-def verify_snapshot(work,commit):
+def verify_snapshot(work, commit, *, include_repository=False):
+    """Verify a stored snapshot and optionally return the repository from its marker."""
     require(re.fullmatch(r'[0-9a-f]{40}',commit) is not None,'invalid snapshot commit')
     directory=safe(work,'snapshots/'+commit)
     meta = _read_metadata_json(safe(directory, 'snapshot.json'), 'snapshot metadata too large')
@@ -155,7 +156,7 @@ def verify_snapshot(work,commit):
         )
         require(digest(content)==entry['code_sha256'],'local downloaded source modified')
         total += len(content)
-    return data
+    return (data, meta['repository']) if include_repository else data
 
 
 def read_guard(work):
@@ -445,8 +446,8 @@ def sync(repository,force=False,fetch=remote_get,now=None,scratch=None):
         return pointer_failure(work,error,'SYNC_FAILED',before_active,before_previous,desired_active,desired_previous)
 
 
-def search(repository,query='',category=None,tag=None):
-    """Read and filter an existing snapshot without creating archive storage."""
+def search(repository, query='', category=None, tag=None, *, include_provenance=False):
+    """Search a stored snapshot and optionally identify its verified completion marker."""
     work = storage(repository, create=False)
     active = _read_metadata_json(safe(work, 'active.json'), 'active pointer too large')
     try:
@@ -456,7 +457,10 @@ def search(repository,query='',category=None,tag=None):
     require(isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit) is not None,
             'invalid snapshot commit')
     try:
-        data = verify_snapshot(work, commit)
+        if include_provenance:
+            data, marker_repository = verify_snapshot(work, commit, include_repository=True)
+        else:
+            data = verify_snapshot(work, commit)
     except FileNotFoundError:
         raise FileNotFoundError('active snapshot incomplete') from None
     results=[];related_by_record={}
@@ -478,7 +482,15 @@ def search(repository,query='',category=None,tag=None):
             related_by_record[entry['name']]=related_links
             if 'related_files' not in result:result['related_files']=related_links
             results.append(result)
-    return {'commit':active['commit'],'results':results,'related_files_by_record':related_by_record,'execution_authorized':False}
+    response = {'commit': commit, 'results': results, 'related_files_by_record': related_by_record,
+                'execution_authorized': False}
+    if include_provenance:
+        response['snapshot_provenance'] = {
+            'commit': commit,
+            'marker': f'snapshots/{commit}/snapshot.json',
+            'repository': marker_repository,
+        }
+    return response
 
 
 def rollback(repository,commit,scratch=None):
@@ -508,6 +520,8 @@ def main():
     find = sub.add_parser('search', allow_abbrev=False)
     find.add_argument('--root', required=True, action='append')
     profile.add_archive_search_filters(find)
+    find.add_argument('--show-provenance', action='store_true',
+                      help='include the verified snapshot commit, marker path and recorded repository')
     back=sub.add_parser('rollback');back.add_argument('--root',required=True);back.add_argument('--commit',required=True);back.add_argument('--scratch')
     args=parser.parse_args()
     try:
@@ -515,7 +529,8 @@ def main():
         elif args.command == 'search':
             if len(args.root) != 1 or not args.root[0].strip():
                 parser.exit(2, 'archive search requires exactly one --root\n')
-            result = search(args.root[0], args.query or '', args.category, args.tag)
+            options = {'include_provenance': True} if args.show_provenance else {}
+            result = search(args.root[0], args.query or '', args.category, args.tag, **options)
         else:result=rollback(args.root,args.commit,args.scratch)
         print(json.dumps(result,indent=2));return 1 if result.get('status') in ('SYNC_FAILED','ROLLBACK_FAILED') else 0
     except (ValueError,OSError,KeyError,TypeError,RecursionError) as error:

@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 import hashlib
 import importlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -26,10 +27,39 @@ PYTHON_310_BYTES = 8629277
 PYTHON_310_SHA256 = "608619f8619075629c9c69f361352a0da6ed7e62f83a0e19c63e0ea32eb7629d"
 
 
+def _case_id(case):
+    """Name selected cases, including the synthetic module import outcomes."""
+    if isinstance(case, unittest.FunctionTestCase):
+        return case.shortDescription() or case.id()
+    return case.id()
+
+
+def _report_case_event(event, **fields):
+    """Flush an evidence record even if the caller later times out the run."""
+    print("\nCI_CASE_RESULT " + json.dumps({"event": event, **fields}), flush=True)
+
+
 class CISelectionResult(unittest.TextTestResult):
-    """Track successful cases and subtests without counting skips."""
+    """Collect terminal case identities without changing unittest verdicts."""
 
     has_success = False
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.completed_case_ids = []
+        self._seen_completed_case_ids = set()
+
+    def stopTest(self, test):
+        """Record a case only after its outcome and cleanup have finished."""
+        super().stopTest(test)
+        # unittest calls stopTest during exception unwinding as well.
+        if os.name == "nt" and sys.exc_info()[0] is None:
+            case_id = _case_id(test)
+            if case_id in self._seen_completed_case_ids:
+                return
+            self._seen_completed_case_ids.add(case_id)
+            self.completed_case_ids.append(case_id)
+            _report_case_event("completed", case_id=case_id)
 
     def addSuccess(self, test):
         """Record an ordinary completed test and preserve its standard report."""
@@ -259,7 +289,13 @@ def run_selected():
               % (selected_count, excluded_cases, len(EXCLUDED_MODULES)), flush=True)
         if not selected_count:
             raise ValueError("no tests selected")
+        if os.name == "nt":
+            selected_case_ids = [_case_id(case) for case in leaves(selected)]
+            _report_case_event("selected", selected_case_ids=selected_case_ids)
         result = unittest.TextTestRunner(verbosity=1, resultclass=CISelectionResult).run(selected)
+        if os.name == "nt":
+            _report_case_event("suite_returned",
+                               all_selected_observed=selected_case_ids == result.completed_case_ids)
         if not result.wasSuccessful():
             return 1
         if not (result.has_success or result.expectedFailures):
@@ -344,7 +380,11 @@ def main():
                 print("Using the pinned official Python 3.10 runtime for this CI operation.", flush=True)
             command = [str(interpreter), "-I", "-S", "-B", str(Path(__file__)),
                        "--python", args.python, "--execute"]
-            return subprocess.run(command, cwd=ROOT, env=environment, check=False).returncode
+            child = subprocess.run(command, cwd=ROOT, env=environment, check=False)
+        # A returned suite is case evidence. Only the launcher observes child exit.
+        if os.name == "nt":
+            _report_case_event("process_exited", returncode=child.returncode)
+        return child.returncode
     except (OSError, ValueError) as error:
         print("CI runner error: " + str(error), file=sys.stderr)
         return 2

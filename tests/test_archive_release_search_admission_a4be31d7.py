@@ -76,12 +76,27 @@ class ArchiveReleaseSearchAdmissionTest(unittest.TestCase):
             'tags': ['offline'], 'relationships': [],
         }).encode('utf-8')
         (snapshot / 'index.json').write_bytes(index)
-        (snapshot / 'snapshot.json').write_text(json.dumps({
+        marker = snapshot / 'snapshot.json'
+        marker.write_text(json.dumps({
             'commit': COMMIT, 'repository': REPOSITORY, 'index_sha256': hashlib.sha256(index).hexdigest(),
         }), encoding='utf-8')
-        self.assert_search(0, {
+        expected = {
             'commit': COMMIT,
             'results': [dict(entry, local_inert_source=inert_source, untrusted=True, related_files=[])],
             'related_files_by_record': {name: []},
             'execution_authorized': False,
-        }, '--query', 'fixture')
+        }
+        self.assert_search(0, expected, '--query', 'fixture')
+
+        # The legacy selector supplies a commit, while the verified marker supplies the repository.
+        self.pointer.write_text(json.dumps({'commit': COMMIT}), encoding='utf-8')
+        self.assert_search(0, dict(expected, snapshot_provenance={
+            'commit': COMMIT,
+            'marker': marker.relative_to(self.work).as_posix(),
+            'repository': REPOSITORY,
+        }), '--query', 'fixture', '--show-provenance')
+
+        marker.unlink()
+        failure = {'status': 'FAILED', 'reason': 'active snapshot incomplete'}
+        self.assert_search(1, failure, '--query', 'fixture')
+        self.assert_search(1, failure, '--query', 'fixture', '--show-provenance')

@@ -378,5 +378,84 @@ class CISelectionWorkspaceTests(unittest.TestCase):
                     self.assertEqual(tuple(root.iterdir()), ())
 
 
+class CICompletionReportingTests(unittest.TestCase):
+    def test_deadline_keeps_only_terminal_cases_in_completion_events(self):
+        """Keep a case interrupted in cleanup visible as selected but unfinished."""
+        import json
+        from types import SimpleNamespace
+
+        owned = workspace(self)
+        tests = owned / 'tests'
+        tests.mkdir()
+        module = 'test_ci_completion_deadline_fixture'
+        self.addCleanup(ci.sys.modules.pop, module, None)
+        (tests / (module + '.py')).write_text(
+            "import unittest\n"
+            "class Fixture(unittest.TestCase):\n"
+            "    def test_a(self): pass\n"
+            "    def test_b(self): pass\n"
+            "    def test_c(self):\n"
+            "        self.addCleanup(self.interrupt_at_deadline)\n"
+            "        with self.subTest(completed_body=True): pass\n"
+            "    def interrupt_at_deadline(self):\n"
+            "        raise KeyboardInterrupt('fixture deadline')\n",
+            encoding='utf-8',
+        )
+        windows = SimpleNamespace(name='nt', environ=ci.os.environ.copy())
+        stdout = io.StringIO()
+        with (
+            patch.object(ci, 'ROOT', owned),
+            patch.object(ci, 'os', windows),
+            patch.object(ci.subprocess, 'run', return_value=SimpleNamespace(returncode=0)),
+            redirect_stdout(stdout),
+            redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(KeyboardInterrupt, '^fixture deadline$'):
+                ci.run_selected()
+
+        prefix = 'CI_CASE_RESULT '
+        events = [json.loads(line[len(prefix):]) for line in stdout.getvalue().splitlines()
+                  if line.startswith(prefix)]
+        selected = [f'{module}.Fixture.test_{case}' for case in 'abc']
+        self.assertEqual([event['event'] for event in events], ['selected', 'completed', 'completed'])
+        self.assertEqual(events[0]['selected_case_ids'], selected)
+        completed = [event['case_id'] for event in events[1:]]
+        self.assertEqual(completed, selected[:2])
+        self.assertEqual([case for case in selected if case not in completed], selected[2:])
+
+
+    def test_repeated_completion_keeps_case_ids_and_counts_unique(self):
+        """Record each completed case only once even if its stop callback repeats."""
+        import json
+        from types import SimpleNamespace
+
+        class Fixture(unittest.TestCase):
+            def test_first(self):
+                self.fail("fixture body must not run")
+
+            def test_second(self):
+                self.fail("fixture body must not run")
+
+        first, second = Fixture("test_first"), Fixture("test_second")
+        result = ci.CISelectionResult(io.StringIO(), descriptions=False, verbosity=0)
+        stdout = io.StringIO()
+        with patch.object(ci, "os", SimpleNamespace(name="nt")), redirect_stdout(stdout):
+            for case in (first, second):
+                result.startTest(case)
+                result.addSuccess(case)
+                result.stopTest(case)
+            result.stopTest(Fixture("test_first"))
+
+        prefix = "CI_CASE_RESULT "
+        events = [json.loads(line[len(prefix):]) for line in stdout.getvalue().splitlines()
+                  if line.startswith(prefix)]
+        expected = [first.id(), second.id()]
+        self.assertEqual(
+            (result.testsRun, result.completed_case_ids, events),
+            (len(expected), expected,
+             [{"event": "completed", "case_id": case_id} for case_id in expected]),
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

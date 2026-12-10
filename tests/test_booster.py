@@ -47,6 +47,60 @@ class RuntimeCheckLiteralOptionTests(unittest.TestCase):
                             for message in (b'invalid choice', b'invalid arguments')))
 
 
+class RuntimeCheckPackageIdentityTests(unittest.TestCase):
+    def test_reports_matching_package_identity_without_writes(self):
+        owned = workspace(self)
+        source = ROOT / 'scripts/booster.py'
+        entry = owned / 'plugin/runtime/scripts/booster.py'
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(source.read_bytes())
+        descriptor = owned / 'plugin/.codex-plugin/plugin.json'
+        descriptor.parent.mkdir()
+        descriptor.write_text('{"name": "booster-ai", "version": "0.2.999"}', encoding='utf-8')
+        manifest = entry.parents[1] / 'manifest.json'
+        source_commit = '1' * 40
+        entry_digest = hashlib.sha256(entry.read_bytes()).hexdigest()
+
+        def snapshot():
+            return {p.relative_to(owned): (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns)
+                    for p in owned.rglob('*') if p.is_file()}
+
+        def check(script):
+            before = snapshot()
+            result = subprocess.run(
+                [sys.executable, '-I', '-S', '-B', str(script), 'runtime-check', '--language', 'python'],
+                cwd=owned, capture_output=True, timeout=20, check=True,
+            )
+            self.assertEqual(result.stderr, b'')
+            self.assertEqual(snapshot(), before)
+            return json.loads(result.stdout)
+
+        source_report = check(source)
+        self.assertNotIn('package', source_report)
+        self.assertEqual(check(entry), source_report)
+        metadata = {'format': 'boosterai-plugin-runtime-v1', 'source_commit': source_commit,
+                    'files': {'scripts/booster.py': entry_digest}}
+        raw = (json.dumps(metadata, indent=2) + '\r\n').encode('utf-8')
+        manifest.write_bytes(raw)
+        self.assertEqual(check(entry), {
+            **source_report,
+            'package': {'version': '0.2.999', 'manifest_sha256': hashlib.sha256(raw).hexdigest(),
+                        'source_commit': source_commit},
+        })
+        for document in (manifest, descriptor):
+            original = document.read_bytes()
+            for encoding in ('utf-16', 'utf-8-sig'):
+                with self.subTest(document=document.name, encoding=encoding):
+                    document.write_bytes(original.decode('utf-8').encode(encoding))
+                    self.assertEqual(check(entry), source_report)
+            document.write_bytes(original)
+        metadata['files']['scripts/booster.py'] = '0' * 64
+        manifest.write_text(json.dumps(metadata), encoding='utf-8')
+        self.assertEqual(check(entry), source_report)
+        manifest.write_bytes(b'{')
+        self.assertEqual(check(entry), source_report)
+
+
 def plan():
     return {'revision':'r1','goal':'visible value','next':'a','nodes':[{'id':'a','owner':'one','depends_on':[], 'status':'planned','acceptance':'value is visible','target':'real-terminal','revision':'r1'}]}
 

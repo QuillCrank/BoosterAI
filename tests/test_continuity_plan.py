@@ -55,6 +55,36 @@ class DependencyOrderTests(unittest.TestCase):
         self.assertEqual(graph, original)
         self.assertEqual(continuity.dependency_order({}), ([], {}))
 
+    def test_wide_diamond_keeps_layers_and_ancestors_across_input_orders(self):
+        """Keep all branches ordered and preserve their shared ancestors at the join."""
+        branches = [f"branch-{index:02d}" for index in range(32)]
+        graph = {
+            "z-root": [],
+            "zz-independent": [],
+            **{branch: ["z-root"] for branch in branches},
+            "a-join": branches.copy(),
+            "a-tail": ["a-join"],
+        }
+        reversed_graph = {
+            name: list(reversed(prerequisites))
+            for name, prerequisites in reversed(graph.items())
+        }
+        expected_order = ["z-root", "zz-independent", *branches, "a-join", "a-tail"]
+        join_ancestors = {"z-root", *branches}
+        expected_ancestors = {
+            "z-root": set(),
+            "zz-independent": set(),
+            **{branch: {"z-root"} for branch in branches},
+            "a-join": join_ancestors,
+            "a-tail": {"a-join", *join_ancestors},
+        }
+        for label, dependencies in (("original", graph), ("reversed", reversed_graph)):
+            with self.subTest(input_order=label):
+                original_items = list(copy.deepcopy(dependencies).items())
+                self.assertEqual(continuity.dependency_order(dependencies),
+                                 (expected_order, expected_ancestors))
+                self.assertEqual(list(dependencies.items()), original_items)
+
     def test_missing_duplicate_and_cyclic_dependencies_are_rejected(self):
         """Reject malformed graph contracts before a caller can select work."""
         bad_graphs = (

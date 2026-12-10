@@ -91,6 +91,69 @@ class ArchiveRepositoryScopeTests(unittest.TestCase):
                 self.assertIsInstance(transport.call_args.args[0], s.NoRedirect)
 
 
+class ArchiveSearchCliTests(unittest.TestCase):
+    def test_search_requires_the_selected_revision_in_the_completion_marker(self):
+        """Reject a completed snapshot for a different revision on the normal CLI."""
+        root = workspace(self)
+        archive = root / '_boosterAI' / 'archive-sync'
+        selected = '1' * 40
+        snapshot = archive / 'snapshots' / selected
+        (snapshot / 'code').mkdir(parents=True)
+
+        body = b'fixture sentinel data\n'
+        body_hash = hashlib.sha256(body).hexdigest()
+        entry = {
+            'name': 'revision-sentinel', 'title': 'Revision sentinel',
+            'code': 'solutions/revision-sentinel/revisions/0001/example.py',
+            'code_sha256': body_hash, 'outcome': 'success',
+            'evidence_sha256': 'e' * 64, 'test_summary': 'Inert fixture',
+            'categories': ['filesystem'], 'tags': ['offline'],
+        }
+        index = json.dumps({'format': 'boosterai-index-v1', 'entries': [entry]}).encode('utf-8')
+        pointer = {'commit': selected, 'repository': s.REPOSITORY}
+        active = archive / 'active.json'
+        active.write_bytes(json.dumps(pointer).encode('utf-8'))
+        index_path = snapshot / 'index.json'
+        index_path.write_bytes(index)
+        source_path = snapshot / 'code' / (body_hash + '.txt')
+        source_path.write_bytes(body)
+        marker = snapshot / 'snapshot.json'
+        metadata = dict(pointer, index_sha256=hashlib.sha256(index).hexdigest())
+        command = [sys.executable, '-I', '-S', '-B',
+                   str(ROOT / 'scripts' / 'archive_sync.py'), 'search',
+                   '--root', str(root), '--query', 'revision sentinel']
+
+        def observed_files():
+            """Capture archive files and their write-sensitive fingerprints."""
+            files = {}
+            for path in archive.rglob('*'):
+                if path.is_file():
+                    info = path.stat()
+                    files[path.relative_to(archive)] = (
+                        path.read_bytes(), info.st_dev, info.st_ino, info.st_mtime_ns,
+                    )
+            return files
+
+        for revision in (selected, '2' * 40):
+            with self.subTest(marker_revision=revision):
+                marker.write_bytes(json.dumps(dict(metadata, commit=revision)).encode('utf-8'))
+                before = observed_files()
+                result = subprocess.run(command, cwd=root, capture_output=True, timeout=15)
+                self.assertEqual(observed_files(), before)
+                self.assertEqual(result.stderr, b'')
+                output = json.loads(result.stdout)
+                if revision == selected:
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertEqual(output['commit'], selected)
+                    self.assertFalse(output['execution_authorized'])
+                    self.assertEqual([item['name'] for item in output['results']], [entry['name']])
+                    self.assertTrue(output['results'][0]['untrusted'])
+                else:
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertEqual(output, {'status': 'FAILED', 'reason': 'snapshot origin mismatch'})
+
+
+
 class ArchiveSyncTests(unittest.TestCase):
     def setUp(self):
         self.root=workspace(self)

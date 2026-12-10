@@ -259,6 +259,19 @@ class RecordsPreviewTests(unittest.TestCase):
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
 
+    def test_crlf_nested_quoted_headings_keep_real_sections(self):
+        report = self.run_preview(
+            "# Todo\r\n## Build\r\n> > ## Evidence\r\n"
+            "> > - [ ] Improve menu\r\n> > - [ ] Improve menu\r\n"
+            "> Quoted note.\r\n\r\n"
+            "- [ ] Improve menu\r\n- [ ] Improve menu\r\n\r\n"
+            "## Evidence\r\n> > ## Build\r\n"
+            "> > - [ ] Improve menu\r\n> > - [ ] Improve menu\r\n\r\n"
+            "- [ ] Improve menu\r\n- [ ] Improve menu\r\n"
+        )
+        self.assertEqual(report["status"], "REVIEW_ONLY")
+        self.assertEqual(report["candidates"], [{"reference_line": 8, "repeated_lines": [9]}])
+
     def test_quoted_paragraphs_keep_protection_across_unmarked_continuation(self):
         for quote in (">\tQuoted prose.", "> > Quoted prose.", "> > Quoted prose.\n> ====",
                       "> Quoted prose.\n> [ref]: /target",
