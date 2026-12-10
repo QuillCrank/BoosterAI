@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -B \"${PLUGIN_ROOT}/runtime/scripts/dispatcher_startup_28a6d5c1.py\" hook",
-            "commandWindows": "py -3.12 -I -S -B \"${PLUGIN_ROOT}/runtime/scripts/dispatcher_startup_28a6d5c1.py\" hook",
+            "command": "if python3 -I -S -B -c 'import sys; sys.exit(sys.version_info[:2] < (3, 10) or sys.version_info.releaselevel != \"final\")' </dev/null >/dev/null 2>&1; then exec python3 -I -S -B \"$PLUGIN_ROOT/runtime/scripts/dispatcher_startup_28a6d5c1.py\" hook; else printf '%s\\n' 'BoosterAI Dispatcher hook requires stable Python 3.10 or later via python3.' >&2; exit 2; fi",
+            "commandWindows": "cmd.exe /d /v:on /c if defined PLUGIN_ROOT \"!PLUGIN_ROOT!/runtime/hooks/dispatcher-python.cmd\" hook",
             "timeout": 5,
             "statusMessage": "Checking BoosterAI Dispatcher startup"
           }
@@ -19,8 +19,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -I -S -B \"${PLUGIN_ROOT}/runtime/scripts/dispatcher_startup_28a6d5c1.py\" hook",
-            "commandWindows": "py -3.12 -I -S -B \"${PLUGIN_ROOT}/runtime/scripts/dispatcher_startup_28a6d5c1.py\" hook",
+            "command": "if python3 -I -S -B -c 'import sys; sys.exit(sys.version_info[:2] < (3, 10) or sys.version_info.releaselevel != \"final\")' </dev/null >/dev/null 2>&1; then exec python3 -I -S -B \"$PLUGIN_ROOT/runtime/scripts/dispatcher_startup_28a6d5c1.py\" hook; else printf '%s\\n' 'BoosterAI Dispatcher hook requires stable Python 3.10 or later via python3.' >&2; exit 2; fi",
+            "commandWindows": "cmd.exe /d /v:on /c if defined PLUGIN_ROOT \"!PLUGIN_ROOT!/runtime/hooks/dispatcher-python.cmd\" hook",
             "timeout": 3
           }
         ]
