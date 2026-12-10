@@ -685,6 +685,39 @@ with closing(sqlite3.connect(':memory:')) as db:
             self.assertFalse(db.in_transaction)
             self.assertFalse(_RECEIPT.lookup(db, _KEY))
 
+    def test_begin_error_after_transaction_start_rolls_back(self):
+        error = sqlite3.OperationalError('synthetic error after BEGIN IMMEDIATE')
+
+        class RaiseAfterBegin(sqlite3.Connection):
+            fail_begin = False
+
+            def execute(self, sql, parameters=()):
+                cursor = super().execute(sql, parameters)
+                if sql == 'BEGIN IMMEDIATE' and self.fail_begin:
+                    cursor.close()
+                    raise error
+                return cursor
+
+        old_key = 'b' * 64
+        for mode, options in _CONNECTION_MODES:
+            with (self.subTest(mode=mode),
+                  closing(sqlite3.connect(':memory:', timeout=0, factory=RaiseAfterBegin,
+                                          **options)) as db):
+                self.assert_memory_connection(db)
+                _RECEIPT.initialize(db)
+                self.assertIs(_RECEIPT.claim(db, old_key), True)
+                db.fail_begin = True
+
+                with self.assertRaises(sqlite3.OperationalError) as failure:
+                    _RECEIPT.claim(db, _KEY)
+
+                self.assertIs(failure.exception, error)
+                self.assertFalse(hasattr(failure.exception, 'receipt_recovery'))
+                self.assertFalse(db.in_transaction)
+                self.assertIs(_RECEIPT.lookup(db, _KEY), False)
+                self.assertIs(_RECEIPT.lookup(db, old_key), True)
+                self.assertEqual(db.total_changes, 1)
+
     def test_ignored_commit_does_not_report_a_new_or_existing_claim(self):
         for already_claimed in (False, True):
             with self.subTest(already_claimed=already_claimed), closing(sqlite3.connect(':memory:')) as db:

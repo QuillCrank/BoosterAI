@@ -562,7 +562,8 @@ class DailyLogPreconditionTests(unittest.TestCase):
 
                 with patch.object(p, 'deletion_plan', side_effect=fail_scan) as plan:
                     self.assertEqual(p.main(), 1)
-                plan.assert_called_once_with(root, now, redact_io_errors=True)
+                plan.assert_called_once_with(root, now, redact_io_errors=True,
+                                                 redact_decode_errors=True)
                 append.assert_not_called()
                 self.assertEqual(stdout.getvalue(), json.dumps({'error': 'log retention plan unavailable'}) + '\n')
                 self.assertEqual(stderr.getvalue(), '')

@@ -216,19 +216,33 @@ def _read_log_rows(content):
             for line in content.decode('utf-8').splitlines() if line]
 
 
+def _parse_retention_timestamp(value):
+    """Read ISO timestamps, including UTC Z on Python 3.10."""
+    try:
+        return dt.datetime.fromisoformat(value)
+    except ValueError:
+        if isinstance(value, str) and value.endswith('Z'):
+            normalized = dt.datetime.fromisoformat(value[:-1] + '+00:00')
+            if normalized.tzinfo is not None:
+                return normalized
+        raise
+
+
 def log_identity(root, relative, cutoff):
     require(re.fullmatch(r'logs/\d{4}-\d{2}-\d{2}\.jsonl',relative) is not None,'not an exact daily log path')
     require(dt.date.fromisoformat(Path(relative).stem)<=cutoff.date(),'active/recent log cannot be deleted')
     path=safe(root,relative)
     require(path.is_file(),'not a regular log')
     info=path.stat();content=path.read_bytes()
-    rows=_read_log_rows(content)
+    rows = _read_log_rows(content)
     require(rows and all(isinstance(row,dict) and row.get('format') in LOG_FORMATS for row in rows),'unrecognized log ownership')
     try:
-        observed=[dt.datetime.fromisoformat(row.get('at','')) for row in rows]
-    except (ValueError, TypeError):
+        observed = [_parse_retention_timestamp(row.get('at', '')) for row in rows]
+        eligible = all(value.tzinfo is not None and value.astimezone(dt.timezone.utc) < cutoff
+                       for value in observed)
+    except (ValueError, TypeError, OverflowError):
         raise ValueError('invalid log record timestamp') from None
-    require(all(value.tzinfo is not None and value.astimezone(dt.timezone.utc)<cutoff for value in observed),'log contains a record not older than seven days')
+    require(eligible, 'log contains a record not older than seven days')
     return {'path':relative,'sha256':hashlib.sha256(content).hexdigest(),'size':info.st_size,'mtime_ns':info.st_mtime_ns,'device':info.st_dev,'inode':info.st_ino}
 
 
@@ -358,7 +372,7 @@ def log_event(project, summary, status='work', evidence=None, now=None):
             if not previous.endswith(b'\n'):separator=b'\n'
         # A failed retention scan must leave the daily status unchanged.
         try:
-            plan,skipped=deletion_plan(root,timestamp,redact_io_errors=True)
+            plan,skipped=deletion_plan(root,timestamp,redact_io_errors=True,redact_decode_errors=True)
         except OSError:
             raise ValueError('log retention plan unavailable') from None
         with today.open('ab') as stream:stream.write(separator+(json.dumps(entry,ensure_ascii=True)+'\n').encode('utf-8'))

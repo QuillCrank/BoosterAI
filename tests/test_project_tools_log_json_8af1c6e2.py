@@ -78,6 +78,51 @@ class ProjectToolsLogJsonAcceptance(unittest.TestCase):
         for snapshot in (*bad, healthy):
             self.assert_preserved(snapshot)
 
+    def test_log_skips_old_unreadable_json_with_a_fixed_diagnostic(self):
+        """Keep an ordinary append independent of malformed older JSON."""
+        malformed = self.seed("2000-01-01.jsonl", b'{"format":')
+        healthy = self.seed("2000-01-02.jsonl",
+                            b'{"format":"boosterai-log-v1","at":"2000-01-02T00:00:00+00:00"}')
+
+        code, result = self.cli("log", "--summary", "ordinary fixture work")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(result["skipped"], [
+            {"file": malformed[0].name, "reason": "invalid log record JSON"},
+        ])
+        self.assertEqual([row["path"] for row in result["plan"]["files"]], ["logs/2000-01-02.jsonl"])
+        self.assertEqual(result["deleted"], [])
+        new_log = self.logs.parent / result["log"]
+        rows = [json.loads(row) for row in new_log.read_bytes().splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["summary"], "work checkpoint")
+        self.assert_preserved(malformed)
+        self.assert_preserved(healthy)
+
+    def test_plan_skips_unrepresentable_utc_timestamps(self):
+        """Preserve logs whose timestamps cannot be converted to UTC."""
+        timestamps = ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00")
+        invalid = [
+            self.seed(f"2000-01-0{index}.jsonl",
+                      json.dumps({"format": "boosterai-log-v1", "at": timestamp}).encode("utf-8"))
+            for index, timestamp in enumerate(timestamps, 1)
+        ]
+        healthy = self.seed("2000-01-03.jsonl",
+                            b'{"format":"boosterai-log-v1","at":"2000-01-03T00:00:00Z"}')
+
+        code, result = self.cli("plan-log-deletion")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(result["status"], "NOT_DELETED_APPROVAL_REQUIRED")
+        self.assertTrue(result["approval_required"])
+        self.assertEqual(result["deleted"], [])
+        self.assertEqual([row["path"] for row in result["plan"]["files"]], ["logs/2000-01-03.jsonl"])
+        self.assertEqual(result["skipped"], [
+            {"file": path.name, "reason": "invalid log record timestamp"} for path, _, _ in invalid
+        ])
+        for log in (*invalid, healthy):
+            self.assert_preserved(log)
+
     def test_current_ambiguous_records_refuse_append(self):
         duplicate = br'{"format":"foreign","f\u006frmat":"boosterai-log-v2"}'
         nonstandard = b'{"format":"boosterai-log-v1","extra":[NaN]}'

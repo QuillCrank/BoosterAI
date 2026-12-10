@@ -81,10 +81,10 @@ def claim(connection, receipt_key):
     receipt_key = _validated_key_parameter(receipt_key)
     if connection.in_transaction:
         raise ValueError("connection must not have an open transaction")
-    connection.execute("BEGIN IMMEDIATE")
-    if not connection.in_transaction:
-        raise RuntimeError("receipt write transaction did not start")
     try:
+        connection.execute("BEGIN IMMEDIATE")
+        if not connection.in_transaction:
+            raise RuntimeError("receipt write transaction did not start")
         with closing(connection.cursor()) as row:
             row.row_factory = None
             inserted = False
