@@ -34,6 +34,43 @@ codex plugin marketplace add QuillCrank/BoosterAI --ref v0.2.201
 codex plugin add booster-ai@booster-ai-local
 ```
 
+On Windows, start a child shell with `powershell.exe -NoProfile` or
+`pwsh -NoProfile`. Choose a new, short, writable path for the clean profile
+and temporary files. Run this setup before the two install commands above,
+then exit the child shell after installation. The Git options are appended
+to the inherited settings and allow long paths and preserve LF line endings.
+
+```powershell
+$count = 0
+$inheritedCount = $env:GIT_CONFIG_COUNT
+if ($inheritedCount -and (
+    $inheritedCount -notmatch '^[ \t\r\n\v\f]*(?:\+?[0-9]+|-0+)\z' -or
+    -not [int]::TryParse($inheritedCount, [ref]$count) -or
+    $count -gt ([int]::MaxValue - 3)
+)) {
+    throw 'Invalid GIT_CONFIG_COUNT for appending three Git options.'
+}
+
+$installRoot = 'C:\b201'  # Replace with a new, short path you can write to.
+$env:CODEX_HOME = Join-Path $installRoot 'p'
+$env:TEMP = Join-Path $installRoot 't'
+$env:TMP = $env:TEMP
+$env:TMPDIR = $env:TEMP
+New-Item -ItemType Directory -Path $env:CODEX_HOME, $env:TEMP -Force -ErrorAction Stop | Out-Null
+
+$options = [ordered]@{
+    'core.longpaths' = 'true'
+    'core.autocrlf' = 'false'
+    'core.eol' = 'lf'
+}
+foreach ($option in $options.GetEnumerator()) {
+    Set-Item "Env:GIT_CONFIG_KEY_$count" $option.Key
+    Set-Item "Env:GIT_CONFIG_VALUE_$count" $option.Value
+    $count++
+}
+$env:GIT_CONFIG_COUNT = [string]$count
+```
+
 ### Use the checkout manually
 
 From the BoosterAI checkout root, run this read-only source check with Python
