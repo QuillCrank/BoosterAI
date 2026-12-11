@@ -1,6 +1,7 @@
 """Offline contribution-input preflight; never grants authority or creates a PR."""
 
 import argparse
+import hashlib
 from importlib.machinery import SourceFileLoader
 import json
 import os
@@ -13,6 +14,7 @@ import sys
 TARGET = 'https://github.com/QuillCrank/BoosterAI'
 OWNER_ALIASES = ('quillcrank',)
 BRANCH = 'main'
+EVALUATION_ACTION = 'evaluation_pull_request'
 MAX_REVIEW_BYTES = 65_536
 _WINDOWS_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     prefix + digit for prefix in ("COM", "LPT") for digit in "123456789\u00b9\u00b2\u00b3"
@@ -22,6 +24,8 @@ REQUIRED = ('contributor', 'source_url', 'consent_reference', 'consent_scope',
             'test_evidence')
 TEXT_FIELDS = ('consent_reference', 'consent_scope', 'license', 'rights_review',
                'privacy_review', 'security_review')
+APPROVAL_REFERENCES = ('ownership_reference', 'consent_reference', 'rights_review',
+                       'privacy_review', 'security_review')
 
 
 class PrivateArgumentParser(argparse.ArgumentParser):
@@ -30,6 +34,16 @@ class PrivateArgumentParser(argparse.ArgumentParser):
     Emit a fixed diagnostic rather than reflecting a private reference or path.
     Parsing failure never attempts to examine a contribution or create a PR.
     """
+
+    def _get_values(self, action, arg_strings):
+        """Preserve an attached delimiter as a literal path value."""
+        if (action.dest in ('root', 'review', 'admission', 'evaluation')
+                and action.nargs is None and arg_strings == ['--']):
+            # Python 3.12 argparse strips '--' from optional argument values.
+            value = self._get_value(action, arg_strings[0])
+            self._check_value(action, value)
+            return value
+        return super()._get_values(action, arg_strings)
 
     def error(self, message):
         """Exit with a generic error while deliberately ignoring parser details.
@@ -164,6 +178,12 @@ def nonempty_text(value):
     return isinstance(value, str) and bool(value.strip()) and len(value) <= 1000
 
 
+def _github_login(value):
+    """Validate GitHub login syntax without asserting an identity."""
+    return (isinstance(value, str) and len(value) <= 39
+            and re.fullmatch(r'[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*', value) is not None)
+
+
 def evaluate(root, review):
     """List missing or invalid inputs while withholding all private input values.
 
@@ -179,9 +199,7 @@ def evaluate(root, review):
     access_denied = []
     if 'contributor' not in missing:
         value = review['contributor']
-        if (not isinstance(value, str) or len(value) > 39
-                or re.fullmatch(r'[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*', value) is None
-                or value.casefold() in OWNER_ALIASES):
+        if not _github_login(value) or value.casefold() in OWNER_ALIASES:
             invalid.append('contributor')
     if 'source_url' not in missing and not specific_source_url(review['source_url']):
         invalid.append('source_url')
@@ -236,6 +254,112 @@ def reject_review_constant(_value):
     raise ValueError('invalid_review_number')
 
 
+def _decode_review(raw):
+    """Decode a bounded local metadata document using the review JSON rules."""
+    return json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique_review_object,
+                      parse_constant=reject_review_constant)
+
+
+def _admission_issues(root, review, raw_review, record):
+    """Compare separately selected local records without authenticating their claims."""
+    fields = {'format', 'review_sha256', 'source_revision', 'source_owner',
+              'target_repository', 'target_branch', 'action', 'approved_references', 'test'}
+    if (not isinstance(record, dict) or set(record) != fields
+            or record['format'] != 'boosterai-contribution-admission-v1'):
+        return ['admission_record']
+
+    issues = []
+    if record['review_sha256'] != hashlib.sha256(raw_review).hexdigest():
+        issues.append('review_binding')
+    kind, revision, *_ = review['source_url'].split('/')[5:]
+    revision = revision.lower()
+    if kind.lower() not in ('commit', 'blob') or record['source_revision'] != revision:
+        issues.append('source_revision')
+    source_owner = review.get('source_owner')
+    if not _github_login(source_owner) or record['source_owner'] != source_owner:
+        issues.append('source_owner')
+    if (record['target_repository'], record['target_branch'], record['action'],
+            review['consent_scope']) != (TARGET, BRANCH, EVALUATION_ACTION, EVALUATION_ACTION):
+        issues.append('admission_scope')
+
+    references = record['approved_references']
+    if not isinstance(references, dict) or set(references) != set(APPROVAL_REFERENCES):
+        issues.append('approved_references')
+    else:
+        for name in APPROVAL_REFERENCES:
+            value = review.get(name)
+            if not nonempty_text(value) or references[name] != value:
+                issues.append(name)
+
+    test = record['test']
+    if (not isinstance(test, dict) or set(test) != {'revision', 'status', 'sha256'}
+            or test['revision'] != revision or test['status'] != 'PASS'
+            or not isinstance(test['sha256'], str)
+            or re.fullmatch(r'[0-9a-f]{64}', test['sha256']) is None):
+        issues.append('test_binding')
+    if issues:
+        return issues
+
+    evidence = ordinary_file(root, review['test_evidence'])
+    if evidence is None:
+        return ['test_evidence_binding']
+    raw_evidence = _read_review_bytes(evidence)
+    if hashlib.sha256(raw_evidence).hexdigest() != test['sha256']:
+        return ['test_evidence_binding']
+    try:
+        result = _decode_review(raw_evidence)
+    except (ValueError, RecursionError):
+        return ['test_evidence_result']
+    if (not isinstance(result, dict)
+            or set(result) != {'format', 'revision', 'status', 'exit_code', 'tests_run',
+                               'observation_reference'}
+            or result['format'] != 'boosterai-contribution-test-v1'
+            or result['revision'] != revision or result['status'] != 'PASS'
+            or type(result['exit_code']) is not int or result['exit_code'] != 0
+            or type(result['tests_run']) is not int or result['tests_run'] < 1
+            or not nonempty_text(result['observation_reference'])):
+        return ['test_evidence_result']
+    return []
+
+
+def _evaluation_handoff(review, admission, raw_admission, raw_sharing):
+    """Build a local handoff only for a sharing record bound to this admission."""
+    sharing = _decode_review(raw_sharing)
+    fields = {'format', 'decision', 'sharing_reference', 'source_owner', 'source_url',
+              'source_revision', 'test_sha256', 'admission_sha256',
+              'target_repository', 'target_branch', 'action'}
+    if (not isinstance(sharing, dict) or set(sharing) != fields
+            or sharing['format'] != 'boosterai-contribution-sharing-v1'):
+        return None, ['sharing_record']
+
+    admission_sha = hashlib.sha256(raw_admission).hexdigest()
+    issues = []
+    if sharing['decision'] != 'APPROVED' or not nonempty_text(sharing['sharing_reference']):
+        issues.append('sharing_permission')
+    if sharing['admission_sha256'] != admission_sha:
+        issues.append('sharing_admission_binding')
+    if (sharing['source_url'], sharing['source_revision']) != (
+            review['source_url'], admission['source_revision']):
+        issues.append('sharing_source_binding')
+    if sharing['test_sha256'] != admission['test']['sha256']:
+        issues.append('sharing_test_binding')
+    if (sharing['source_owner'], sharing['target_repository'],
+            sharing['target_branch'], sharing['action']) != (
+                review['source_owner'], TARGET, BRANCH, EVALUATION_ACTION):
+        issues.append('sharing_scope')
+    if issues:
+        return None, issues
+
+    return {
+        'format': 'boosterai-contribution-evaluation-handoff-v1',
+        'admission_sha256': admission_sha,
+        'sharing_record_sha256': hashlib.sha256(raw_sharing).hexdigest(),
+        'target_repository': TARGET,
+        'target_branch': BRANCH,
+        'action': EVALUATION_ACTION,
+    }, []
+
+
 def _write_report_text(stream, text):
     """Write a complete report and flush it without closing the stream."""
     if stream is None:
@@ -263,10 +387,19 @@ def main(argv=None):
     Inputless use is supported and reports missing prerequisites. Malformed input
     or unsafe paths fail closed. Each path selector may be supplied only once.
     """
-    parser = PrivateArgumentParser(description=__doc__)
-    parser.add_argument('--root', action='append')
+    parser = PrivateArgumentParser(
+        description=__doc__,
+        epilog='Without --admission or --evaluation, missing prerequisites can return NOT_READY with exit code 0.',
+    )
+    parser.add_argument('--root', action='append',
+                        help='this checkout root (defaults to the checkout containing this script)')
     parser.add_argument('--review', action='append',
-                        help='project-relative JSON file containing private input references')
+                        help=('single project-relative UTF-8 JSON file containing an object, up to '
+                              f'{MAX_REVIEW_BYTES:,} bytes including any UTF-8 BOM'))
+    parser.add_argument('--admission', action='append',
+                        help='separately reviewed local JSON record to compare with --review')
+    parser.add_argument('--evaluation', action='append',
+                        help='local sharing record for an evaluation handoff')
     arguments = sys.argv[1:] if argv is None else list(argv)
     # Let argparse reject attached short-help values in argument order.
     for index, argument in enumerate(arguments):
@@ -275,28 +408,76 @@ def main(argv=None):
         if argument.startswith('-h') and argument[2:].strip('h'):
             arguments[index] = '--help='
     args = parser.parse_args(arguments)
-    if len(args.root or ()) > 1 or len(args.review or ()) > 1:
+    if any(len(values or ()) > 1 for values in (args.root, args.review, args.admission, args.evaluation)):
         parser.error('path selectors must be unique')
+    if args.root and not args.root[0].strip():
+        parser.error('root selector must be nonblank')
+    if args.review and not args.review[0]:
+        parser.error('review selector must not be empty')
+    if args.admission and not args.review:
+        parser.error('admission requires a review')
+    if args.evaluation and not args.admission:
+        parser.error('evaluation requires an admission and a review')
+    if any(values and not values[0] for values in (args.admission, args.evaluation)):
+        parser.error('admission and evaluation selectors must not be empty')
     try:
         requested = args.root[0] if args.root else str(Path(__file__).absolute().parent.parent)
         root = project_root(requested)
         review = {}
+        raw_review = b''
         if args.review:
             path = ordinary_file(root, args.review[0])
             if path is None:
                 raise ValueError('review_unavailable_or_too_large')
-            raw = _read_review_bytes(path)
-            review = json.loads(raw.decode('utf-8-sig'),
-                                object_pairs_hook=unique_review_object,
-                                parse_constant=reject_review_constant)
+            raw_review = _read_review_bytes(path)
+            review = _decode_review(raw_review)
         result = evaluate(root, review)
+        if args.admission:
+            result['admission_status'] = 'NOT_READY'
+            result['publication_authorized'] = False
+            if result['status'] == 'MANUAL_AUTHORIZATION_AND_REVIEW_REQUIRED':
+                path = ordinary_file(root, args.admission[0])
+                if path is None:
+                    result['missing'].append('admission_record')
+                    result['status'] = 'NOT_READY'
+                else:
+                    raw_admission = _read_review_bytes(path)
+                    record = _decode_review(raw_admission)
+                    issues = _admission_issues(root, review, raw_review, record)
+                    if issues:
+                        result['invalid'].extend(issues)
+                        result['status'] = 'NOT_READY'
+                    else:
+                        result['admission_status'] = 'LOCAL_BINDINGS_MATCHED'
+        if args.evaluation:
+            result['evaluation_status'] = 'NOT_READY'
+            result['sharing_permission_verified'] = False
+            if result['admission_status'] == 'LOCAL_BINDINGS_MATCHED':
+                sharing_path = ordinary_file(root, args.evaluation[0])
+                if sharing_path is None:
+                    result['missing'].append('sharing_record')
+                else:
+                    handoff, issues = _evaluation_handoff(
+                        review, record, raw_admission, _read_review_bytes(sharing_path),
+                    )
+                    result['invalid'].extend(issues)
+                    if handoff is not None:
+                        result['evaluation_handoff'] = handoff
+                        result['evaluation_status'] = 'LOCAL_HANDOFF_PREPARED'
+            if result['evaluation_status'] != 'LOCAL_HANDOFF_PREPARED':
+                result['status'] = 'NOT_READY'
     except PermissionError:
         return _report({'status': 'NOT_READY', 'error': 'access_denied',
                         'pr_status': 'NOT_RUN', 'pr_created': False}, 1)
     except (OSError, ValueError, TypeError, UnicodeError, json.JSONDecodeError, RecursionError):
         return _report({'status': 'NOT_READY', 'error': 'invalid_or_unavailable_input',
                         'pr_status': 'NOT_RUN', 'pr_created': False}, 1)
-    return _report(result, 1 if result['invalid'] or result['access_denied'] else 0, indent=2)
+    failed = result['invalid'] or result['access_denied']
+    if args.evaluation:
+        failed = result['evaluation_status'] != 'LOCAL_HANDOFF_PREPARED'
+    elif args.admission:
+        failed = result['admission_status'] != 'LOCAL_BINDINGS_MATCHED'
+    return _report(result, 1 if failed else 0, indent=2)
 
 
 if __name__ == '__main__':

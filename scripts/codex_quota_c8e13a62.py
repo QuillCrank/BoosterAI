@@ -1,6 +1,6 @@
 """Evaluate a read-only Codex quota observation at a workflow boundary."""
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, MAX_EMAX, MIN_ETINY
 
 
 MAX_AGE_SECONDS = 60
@@ -29,8 +29,11 @@ def _bucket(result):
     """Use the exact Codex bucket, preferring the per-limit view when available."""
     buckets = result.get("rateLimitsByLimitId")
     if buckets is not None:
-        bucket = buckets.get("codex") if isinstance(buckets, dict) else None
-        return bucket if isinstance(bucket, dict) and bucket.get("limitId", "codex") == "codex" else {}
+        if not isinstance(buckets, dict):
+            return {}
+        if "codex" in buckets:
+            bucket = buckets["codex"]
+            return bucket if isinstance(bucket, dict) and bucket.get("limitId", "codex") == "codex" else {}
     bucket = result.get("rateLimits")
     return bucket if isinstance(bucket, dict) and bucket.get("limitId") == "codex" else {}
 
@@ -48,11 +51,14 @@ def _low_balance(credits):
         balance = Decimal(value)
     except InvalidOperation:
         return None
-    return balance < 2000 if balance.is_finite() and balance >= 0 else None
+    if (not balance.is_finite() or balance.adjusted() > MAX_EMAX
+            or balance.as_tuple().exponent < MIN_ETINY or balance < 0):
+        return None
+    return balance < 2000
 
 
-def _windows(bucket, now):
-    """Return the unambiguous active usage and reset timestamp per duration."""
+def _windows(bucket, observed_at, now):
+    """Return unambiguous windows active at observation and decision time."""
     windows = {minutes: [] for minutes in IDLE_USED}
     for name in ("primary", "secondary"):
         window = bucket.get(name)
@@ -63,7 +69,7 @@ def _windows(bucket, now):
         used = window.get("usedPercent")
         if type(minutes) is not int or minutes not in windows:
             continue
-        if type(reset) is not int or reset <= now or reset > now + minutes * 60:
+        if type(reset) is not int or reset <= now or reset > observed_at + minutes * 60:
             continue
         valid = type(used) is int or isinstance(used, Decimal) and used.is_finite()
         windows[minutes].append((used, reset) if valid and 0 <= used <= 100 else None)
@@ -112,11 +118,13 @@ def _bank(result, authority, now):
 
 def observation_at(request, now):
     """Return the bound response, trusted adapter assertions, and active windows for a read."""
-    result = _bound_result(request.get("expected"), request.get("observation"), now)
+    observation = request.get("observation")
+    result = _bound_result(request.get("expected"), observation, now)
     if result is None:
         return None, {}, {}
-    authority = request["observation"].get("resetAuthority")
-    return result, authority if isinstance(authority, dict) else {}, _windows(_bucket(result), now)
+    authority = observation.get("resetAuthority")
+    windows = _windows(_bucket(result), observation["observedAt"], now)
+    return result, authority if isinstance(authority, dict) else {}, windows
 
 
 def assess(request, *, now):

@@ -22,6 +22,98 @@ spec.loader.exec_module(preflight)
 
 
 class ContributionArgumentBoundaryTests(unittest.TestCase):
+    def test_attached_delimiter_remains_a_literal_path_value(self):
+        parser = preflight.PrivateArgumentParser()
+        selectors = ('root', 'review', 'admission', 'evaluation')
+        for selector in selectors:
+            parser.add_argument('--' + selector, action='append')
+
+        values = parser.parse_args(['--' + selector + '=--' for selector in selectors])
+
+        self.assertEqual(vars(values), {selector: ['--'] for selector in selectors})
+
+    def test_explicit_blank_root_is_rejected_before_contribution_reads(self):
+        cases = (['--root', ''], ['--root='], ['--root', ' \t '])
+        for arguments in cases:
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(preflight, 'project_root', side_effect=AssertionError) as root,
+                patch.object(preflight, 'ordinary_file', side_effect=AssertionError) as read,
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    preflight.main([*arguments, '--review', 'unused-review.json'])
+                self.assertEqual(stopped.exception.code, 2)
+                root.assert_not_called()
+                read.assert_not_called()
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertEqual(stderr.getvalue(), 'invalid arguments; no contribution was evaluated\n')
+
+    def test_empty_review_is_rejected_before_project_or_file_inspection(self):
+        for argv in (['--review='], ['--review', '']):
+            output = io.StringIO()
+            errors = io.StringIO()
+            with (
+                self.subTest(argv=argv),
+                patch.object(preflight, 'project_root', side_effect=AssertionError) as root,
+                patch.object(preflight, 'ordinary_file', side_effect=AssertionError) as read,
+                contextlib.redirect_stdout(output),
+                contextlib.redirect_stderr(errors),
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    preflight.main(argv)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertEqual(output.getvalue(), '')
+                self.assertEqual(errors.getvalue(), 'invalid arguments; no contribution was evaluated\n')
+                root.assert_not_called()
+                read.assert_not_called()
+
+    def test_empty_admission_and_evaluation_are_rejected_before_reads(self):
+        for arguments in (
+            ['--review', 'review.json', '--admission='],
+            ['--review', 'review.json', '--admission', ''],
+            ['--review', 'review.json', '--admission', 'admission.json', '--evaluation='],
+            ['--review', 'review.json', '--admission', 'admission.json', '--evaluation', ''],
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                patch.object(preflight, 'project_root', side_effect=AssertionError) as root,
+                patch.object(preflight, 'ordinary_file', side_effect=AssertionError) as read,
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
+            ):
+                with self.assertRaises(SystemExit) as stopped:
+                    preflight.main(arguments)
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), '')
+                self.assertEqual(stderr.getvalue(), 'invalid arguments; no contribution was evaluated\n')
+                root.assert_not_called()
+                read.assert_not_called()
+
+    def test_help_describes_offline_review_inputs_and_exit_status(self):
+        with (
+            patch.object(preflight, 'project_root', side_effect=AssertionError) as root,
+            patch.object(preflight, 'ordinary_file', side_effect=AssertionError) as read,
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            preflight.main(['--help'])
+
+        self.assertEqual(stopped.exception.code, 0)
+        self.assertEqual(stderr.getvalue(), '')
+        root.assert_not_called()
+        read.assert_not_called()
+        help_text = ' '.join(stdout.getvalue().split())
+        self.assertIn('defaults to the checkout containing this script', help_text)
+        self.assertIn('single project-relative UTF-8 JSON file containing an object', help_text)
+        self.assertIn('65,536 bytes including any UTF-8 BOM', help_text)
+        self.assertIn('Without --admission or --evaluation, missing prerequisites can return '
+                      'NOT_READY with exit code 0.', help_text)
+        self.assertIn('--admission ADMISSION', help_text)
+        self.assertIn('--evaluation EVALUATION', help_text)
+
     def test_attached_short_help_is_rejected_before_contribution_reads(self):
         marker = 'sample-help-value'
         cases = (
@@ -176,6 +268,38 @@ class ContributionOwnerScopeTests(unittest.TestCase):
         self.assertEqual(result['invalid'], ['contributor'])
         self.assertFalse(preflight.specific_source_url(
             'https://github.com/Other/BoosterAI/issues/1'))
+
+
+class ContributionTestEvidenceBoundaryTests(unittest.TestCase):
+    def test_mocked_evidence_lookup_preserves_field_diagnostics(self):
+        root_selector = 'inert-project-root'
+        root = object()
+        evidence = 'evidence/test-report.txt'
+        review = dict.fromkeys(preflight.REQUIRED, 'sample')
+        review.update(
+            contributor='sample-contributor',
+            source_url=preflight.TARGET + '/commit/' + '0' * 40,
+            license='MIT',
+            test_evidence=evidence,
+        )
+        cases = (
+            (None, 'NOT_READY', ['test_evidence']),
+            (object(), 'MANUAL_AUTHORIZATION_AND_REVIEW_REQUIRED', []),
+        )
+        for lookup_result, status, missing in cases:
+            with (
+                self.subTest(status=status),
+                patch.object(preflight, 'project_root', return_value=root) as select_root,
+                patch.object(preflight, 'ordinary_file', return_value=lookup_result) as lookup,
+            ):
+                result = preflight.evaluate(root_selector, review)
+
+            select_root.assert_called_once_with(root_selector)
+            lookup.assert_called_once_with(root, evidence)
+            self.assertEqual(result['status'], status)
+            self.assertEqual(result['missing'], missing)
+            self.assertEqual(result['invalid'], [])
+            self.assertEqual(result['access_denied'], [])
 
 
 class ContributionPreflightTests(unittest.TestCase):

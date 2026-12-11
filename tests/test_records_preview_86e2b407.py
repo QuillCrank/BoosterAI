@@ -14,6 +14,62 @@ SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "records_preview_86e2
 
 
 class RecordsPreviewTests(unittest.TestCase):
+    def test_empty_option_name_redacts_its_attached_value(self):
+        parent = workspace(self)
+        command = [sys.executable, "-I", "-S", "-B", str(SCRIPT)]
+        marker = "--=inert-preview-option"
+        safe_error = b"error: unrecognized arguments: --="
+        for position in (["--root", str(parent), marker],
+                         [marker, "--root", str(parent)]):
+            with self.subTest(position=position.index(marker)):
+                result = subprocess.run(command + position, cwd=parent, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, b"")
+                self.assertIn(safe_error, result.stderr)
+                self.assertNotIn(marker.encode(), result.stderr)
+
+        help_result = subprocess.run(command + [marker, "--help"], cwd=parent, capture_output=True)
+        self.assertEqual(help_result.returncode, 0)
+        self.assertIn(b"usage:", help_result.stdout)
+        self.assertEqual(help_result.stderr, b"")
+
+        literal = subprocess.run(command + ["--root", str(parent), "--", marker],
+                                 cwd=parent, capture_output=True)
+        self.assertEqual(literal.returncode, 2)
+        self.assertIn(marker.encode(), literal.stderr)
+        self.assertEqual(list(parent.iterdir()), [])
+
+    def test_equals_bound_double_dash_names_the_literal_root(self):
+        parent = workspace(self)
+        root = parent / "--"
+        root.mkdir()
+        todo = root / "TODO.md"
+        raw = b"## Build\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        todo.write_bytes(raw)
+        opening = todo.stat()
+        command = [sys.executable, "-I", "-S", "-B", str(SCRIPT)]
+        absolute = subprocess.run(command + ["--root", str(root)], cwd=parent,
+                                  check=True, capture_output=True)
+        attached = subprocess.run(command + ["--root=--"], cwd=parent,
+                                  check=True, capture_output=True)
+
+        self.assertEqual(attached.stderr, b"")
+        self.assertEqual(attached.stdout, absolute.stdout)
+        self.assertEqual(json.loads(attached.stdout), {
+            "candidates": [{"reference_line": 2, "repeated_lines": [3]}],
+            "eligible_for_automatic_removal": False,
+            "file": "TODO.md",
+            "sha256": hashlib.sha256(raw).hexdigest(),
+            "status": "REVIEW_ONLY",
+            "writes": 0,
+        })
+        self.assertEqual(todo.read_bytes(), raw)
+        current = todo.stat()
+        self.assertEqual((current.st_dev, current.st_ino, current.st_mtime_ns),
+                         (opening.st_dev, opening.st_ino, opening.st_mtime_ns))
+        self.assertEqual(list(root.iterdir()), [todo])
+        self.assertEqual(list(parent.iterdir()), [root])
+
     def run_preview(self, text):
         root = workspace(self)
         todo = root / "TODO.md"
@@ -45,6 +101,23 @@ class RecordsPreviewTests(unittest.TestCase):
         )
         self.assertEqual(report["status"], "REVIEW_ONLY")
         self.assertEqual(report["candidates"], [{"reference_line": 3, "repeated_lines": [4]}])
+
+    def test_unindented_thematic_breaks_bound_standalone_tasks(self):
+        for rule in ("---", "***", "_ _ _"):
+            with self.subTest(rule=rule):
+                report = self.run_preview(
+                    f"# Todo\n## Build\n{rule}\n"
+                    f"- [ ] Improve menu\n- [ ] Improve menu\n{rule}\n"
+                    f"\n## Evidence\n{rule}\n"
+                    f"- [ ] Improve menu\n- [ ] Improve menu\n{rule}\n"
+                )
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [{"reference_line": 4, "repeated_lines": [5]}])
+
+        report = self.run_preview(
+            "## Build\n- [ ] Improve menu\n- [ ] Improve menu\n  ***\n"
+        )
+        self.assertEqual(report["candidates"], [])
 
     def test_separates_indented_heading_occurrences(self):
         for indent in (1, 2, 3):
@@ -258,6 +331,21 @@ class RecordsPreviewTests(unittest.TestCase):
                 )
                 self.assertEqual(report["status"], "REVIEW_ONLY")
                 self.assertEqual(report["candidates"], [])
+
+    def test_cr_and_mixed_line_endings_preserve_candidate_line_numbers(self):
+        lf = (
+            "# Todo\n## Build\n- [ ] Improve menu\n- [ ] Improve menu\n\n"
+            "## Evidence\n- [ ] Improve menu\n- [ ] Improve menu\n"
+        )
+        mixed = (
+            "# Todo\r\n## Build\r- [ ] Improve menu\n- [ ] Improve menu\r\r\n"
+            "## Evidence\n- [ ] Improve menu\r- [ ] Improve menu\r\n"
+        )
+        for text in (lf.replace("\n", "\r"), mixed):
+            with self.subTest(text=text):
+                report = self.run_preview(text)
+                self.assertEqual(report["status"], "REVIEW_ONLY")
+                self.assertEqual(report["candidates"], [{"reference_line": 3, "repeated_lines": [4]}])
 
     def test_crlf_nested_quoted_headings_keep_real_sections(self):
         report = self.run_preview(
