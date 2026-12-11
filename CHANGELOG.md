@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.203
+
+### Fixed
+
+- Keep stdout under caller control when Review Delivery runs through embedded runpy. Standalone CLI output is unchanged.
+
+### Release artifact
+
+- Release ZIP: `booster-ai-0.2.203.zip`
+- ZIP SHA-256: `f8d07cb11a055d0f2549a7198a63bf03197249a97c7b83e9563b0738a998089c`
+- Runtime manifest SHA-256: `06045a93a36b6efe44239a8e69d92cefcf25973ed31d784f0ba97247ce7e4269`
+- Runtime source commit: `fd17e2f0118d3e267f6be263bc162c44c1c00f2c`
+
 ## 0.2.202
 
 ### Fixed

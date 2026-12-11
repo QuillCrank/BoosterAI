@@ -26,11 +26,11 @@ Start a new Codex session in your authorized project and select
 
 #### Install from the release tag
 
-After the `v0.2.202` release tag is published, run these commands in a clean
+After the `v0.2.203` release tag is published, run these commands in a clean
 Codex profile.
 
 ```sh
-codex plugin marketplace add QuillCrank/BoosterAI --ref v0.2.202
+codex plugin marketplace add QuillCrank/BoosterAI --ref v0.2.203
 codex plugin add booster-ai@booster-ai-local
 ```
 
@@ -52,7 +52,7 @@ if ($inheritedCount -and (
     throw 'Invalid GIT_CONFIG_COUNT for appending the long-path option.'
 }
 
-$installRoot = 'C:\b202'  # Replace with a new, short path you can write to.
+$installRoot = 'C:\b203'  # Replace with a new, short path you can write to.
 $env:CODEX_HOME = Join-Path $installRoot 'p'
 $env:TEMP = Join-Path $installRoot 't'
 $env:TMP = $env:TEMP

@@ -45,7 +45,7 @@
     "scripts/project_tools.py": "e4a6d5dd0596778c1505adcae087568ffcd36e9054a39bb4f0fe2c7c8a771129",
     "scripts/publication_scan_91c4e6b2.py": "babadcf2acedf5bbb8b53012515106814ff1befc08d15c5d396380f7b80b9843",
     "scripts/records_preview_86e2b407.py": "cdf2ae74fd95dbbac83ff622f682315ae3ef78f24adfdd3c8fc3f8e00c0d0de1",
-    "scripts/review_delivery_74b6a203.py": "fc05b79b91490a1f01b19f8df69ad735aeb4c97307b6d352c1b2957895ec98fa",
+    "scripts/review_delivery_74b6a203.py": "0a49c009675075ce83f14b619c3849807c25dc152dc58265518770c659bdb8a9",
     "scripts/review_receipt_9d1b4c72.py": "50b042521011c0af0ab836536d35b1987453a9bd8227db53b50de27645599418",
     "scripts/task_cards_a61e2c97.py": "742fa7f025f38b41bad9c26227a7abe8961316d8353d7c3c369d8a2c49efbf66",
     "scripts/windows_runner_evidence_7f4c1ad2.py": "75fd00347c49f35429fd60e46f75851b10c71d0f521b575aa4f176c01845de02",
@@ -92,5 +92,5 @@
     "tests/test_task_cards.py": "c038ebd9410573d606b410fa9ea6371b48c7c03baf78ba7df32708895f7d2e3b"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "ff88976828969b7c6e5b170d24097972ee60dde2"
+  "source_commit": "fd17e2f0118d3e267f6be263bc162c44c1c00f2c"
 }
