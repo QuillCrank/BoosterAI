@@ -19,7 +19,7 @@ _CONTENT = b"# Reviewed script\nprint('fixture only')\n"
 
 # This release inherits these reviewed package bodies from its public parent.
 # Read their pinned paths from the manifest commit, which shallow CI already fetches.
-_INHERITED_SCRIPT_SOURCE = "14d534240ac46156d4229b072cdd07e3d65cf69d"
+_INHERITED_SCRIPT_SOURCE = "80ae7402aa82ff15aa28df4cc293ce4c4a6d3c67"
 _INHERITED_SCRIPT_ROOT = "plugins/booster-ai/runtime/"
 _INHERITED_SCRIPT_BLOBS = {
     "scripts/archive_profile.py": "fc0eef346183346f0fb9916c889d2d27b8af848c",
@@ -29,7 +29,7 @@ _INHERITED_SCRIPT_BLOBS = {
     "scripts/continuity_plan_64e9b1c2.py": "81ee62a3aab35ab89e1682ff59abca863c1b3c35",
     "scripts/find_directory.py": "31e3036f75e30aca160663e4fd2f6a0455ea13c1",
     "scripts/flow_cards_f930b1a6.py": "99d8d3aabcae8df0c83345cd943700c47dbf2dbc",
-    "scripts/harness_5b7e9c31.py": "28b27aafc2bd6067531e4e85b76be6d821861a46",
+    "scripts/harness_5b7e9c31.py": "66edb13ead8e179c7a09cff06fbfd66c9473ef86",
     "scripts/project_index_freshness_a62e9d47.py": "0b09f18f5588c5e23820b826c00f18af4e2b90cf",
     "scripts/project_tools.py": "b42eb895898ea8a09e8eff94ec5b973e827993f9",
     "scripts/publication_scan_91c4e6b2.py": "9e74b62ab282da738c634fbbdd80ef18516caa20",

@@ -37,7 +37,7 @@
     "scripts/find_directory.py": "bbeba172c8336affc8c0cf59df1d09e234e162f3495ccc06cfe99033d999e9b6",
     "scripts/flow_cards_f930b1a6.py": "c54db31c133f7c35d6c27151d12676eaee26b17ef2487bb03b4b5076f5899887",
     "scripts/flow_schema_42d8e671.py": "239e13be86dc8a3e77b6d09aaf0112d6b0cdd5fb084821d2ca38596cedadbb5c",
-    "scripts/harness_5b7e9c31.py": "f2ed9092fb0b8b8e3cfb11335bc1a4cdb960b37beff759f3810ad77e738c4ae6",
+    "scripts/harness_5b7e9c31.py": "58f961e078d0d0d9c8181e0aab41a619a408b752e5581658ef6b69cd7606b430",
     "scripts/harness_review_6a4e1d92.py": "4813a9093b792e9641b1172d0c3d65569bbc0475e72cdefc4dac05367ba2bb4b",
     "scripts/harness_state_2fc47a91.py": "6c397ef3571b1592368fad3841e4d1599a09b5a144da4dcc12d944811ac37c91",
     "scripts/harness_unittest_b913ed42.py": "7e77fb1bbb149d86e74b39ab10d18f79e13d2c84eed623214fece13ecf252403",
@@ -92,5 +92,5 @@
     "tests/test_task_cards.py": "c038ebd9410573d606b410fa9ea6371b48c7c03baf78ba7df32708895f7d2e3b"
   },
   "format": "boosterai-plugin-runtime-v1",
-  "source_commit": "14d534240ac46156d4229b072cdd07e3d65cf69d"
+  "source_commit": "80ae7402aa82ff15aa28df4cc293ce4c4a6d3c67"
 }

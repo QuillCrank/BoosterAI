@@ -8,9 +8,11 @@
 - Accept pre-1970 file modification times in Windows runner receipt verification.
 - Use the five-hour quota window when the weekly window has yet to start.
 
+- Include Windows runner evidence guidance in the Harness policy fingerprint so changes invalidate previously verified evidence.
+
 ### Release artifact
 
 - Planned release ZIP: `booster-ai-0.2.201.zip`
-- ZIP SHA-256: `f2ae46b3a8aba740dae6f43a9d09370482b1515d7f3264e652481ceb9981b238`
-- Runtime manifest SHA-256: `73ef6f13a9d3ae7b8a99b80808088f0930542e4e01c69861da1a1c46d7bc8176`
-- Runtime source commit: `14d534240ac46156d4229b072cdd07e3d65cf69d`
+- ZIP SHA-256: `519191490dc093b763f2ab047ffc1efb3ea78224c68b81c049cb9f131737d66c`
+- Runtime manifest SHA-256: `b3955056595b15d6ee315c1bdc9cdf4c85cfa2bdabb464588d77d86af48ddfd3`
+- Runtime source commit: `80ae7402aa82ff15aa28df4cc293ce4c4a6d3c67`
