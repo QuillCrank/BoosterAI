@@ -1,6 +1,19 @@
 # Changelog
 
-## 0.2.201 (Unreleased)
+## 0.2.202
+
+### Fixed
+
+- Preserve LF in the plugin attributes and Dispatcher Windows launcher when Git checks out a Marketplace with CRLF enabled.
+
+### Release artifact
+
+- Release ZIP: `booster-ai-0.2.202.zip`
+- ZIP SHA-256: `5409db089eb8dc34e34ea57658935001987d6ac77ecd42229c2e5c6f8fa87dc7`
+- Runtime manifest SHA-256: `a8900cd4318437c9612d0b3a751c9aa87e8432a7931a9841855a8d60196fe489`
+- Runtime source commit: `ff88976828969b7c6e5b170d24097972ee60dde2`
+
+## 0.2.201
 
 ### Changed
 

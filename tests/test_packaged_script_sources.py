@@ -19,7 +19,7 @@ _CONTENT = b"# Reviewed script\nprint('fixture only')\n"
 
 # This release inherits these reviewed package bodies from its public parent.
 # Read their pinned paths from the manifest commit, which shallow CI already fetches.
-_INHERITED_SCRIPT_SOURCE = "80ae7402aa82ff15aa28df4cc293ce4c4a6d3c67"
+_INHERITED_SCRIPT_SOURCE = "ff88976828969b7c6e5b170d24097972ee60dde2"
 _INHERITED_SCRIPT_ROOT = "plugins/booster-ai/runtime/"
 _INHERITED_SCRIPT_BLOBS = {
     "scripts/archive_profile.py": "fc0eef346183346f0fb9916c889d2d27b8af848c",

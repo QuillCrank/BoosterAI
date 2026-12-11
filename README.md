@@ -26,19 +26,20 @@ Start a new Codex session in your authorized project and select
 
 #### Install from the release tag
 
-After the `v0.2.201` release tag is published, run these commands in a clean
+After the `v0.2.202` release tag is published, run these commands in a clean
 Codex profile.
 
 ```sh
-codex plugin marketplace add QuillCrank/BoosterAI --ref v0.2.201
+codex plugin marketplace add QuillCrank/BoosterAI --ref v0.2.202
 codex plugin add booster-ai@booster-ai-local
 ```
 
 On Windows, start a child shell with `powershell.exe -NoProfile` or
 `pwsh -NoProfile`. Choose a new, short, writable path for the clean profile
 and temporary files. Run this setup before the two install commands above,
-then exit the child shell after installation. The Git options are appended
-to the inherited settings and allow long paths and preserve LF line endings.
+then exit the child shell after installation. The setup appends long-path
+support to the inherited Git settings. The package preserves the required LF
+line endings under the existing Git line-ending settings.
 
 ```powershell
 $count = 0
@@ -46,12 +47,12 @@ $inheritedCount = $env:GIT_CONFIG_COUNT
 if ($inheritedCount -and (
     $inheritedCount -notmatch '^[ \t\r\n\v\f]*(?:\+?[0-9]+|-0+)\z' -or
     -not [int]::TryParse($inheritedCount, [ref]$count) -or
-    $count -gt ([int]::MaxValue - 3)
+    $count -gt ([int]::MaxValue - 1)
 )) {
-    throw 'Invalid GIT_CONFIG_COUNT for appending three Git options.'
+    throw 'Invalid GIT_CONFIG_COUNT for appending the long-path option.'
 }
 
-$installRoot = 'C:\b201'  # Replace with a new, short path you can write to.
+$installRoot = 'C:\b202'  # Replace with a new, short path you can write to.
 $env:CODEX_HOME = Join-Path $installRoot 'p'
 $env:TEMP = Join-Path $installRoot 't'
 $env:TMP = $env:TEMP
@@ -60,8 +61,6 @@ New-Item -ItemType Directory -Path $env:CODEX_HOME, $env:TEMP -Force -ErrorActio
 
 $options = [ordered]@{
     'core.longpaths' = 'true'
-    'core.autocrlf' = 'false'
-    'core.eol' = 'lf'
 }
 foreach ($option in $options.GetEnumerator()) {
     Set-Item "Env:GIT_CONFIG_KEY_$count" $option.Key
