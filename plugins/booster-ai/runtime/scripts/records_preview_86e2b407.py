@@ -165,6 +165,13 @@ def quoted_context(line, paragraph, fence):
     return (0, None), None
 
 
+def is_row_boundary(line):
+    """Recognize the permitted neighboring lines of an unchecked row."""
+    return (not line.strip() or ROW.fullmatch(line) is not None
+            or HEADING.fullmatch(line) is not None
+            or (line[0] in "*_-" and THEMATIC_BREAK.fullmatch(line) is not None))
+
+
 def candidate_lines(lines):
     """Return exact standalone repeats, or None for unsupported markup."""
     sections, groups, fence = [], {}, None
@@ -260,9 +267,9 @@ def candidate_lines(lines):
         if not sections or any(section[2] for section in sections):
             continue
         after = lines[index + 1] if index + 1 < len(lines) else ""
-        if before.strip() and index - 1 != setext_end and not (ROW.fullmatch(before) or HEADING.fullmatch(before)):
+        if index - 1 != setext_end and not is_row_boundary(before):
             continue
-        if after.strip() and not (ROW.fullmatch(after) or HEADING.fullmatch(after)):
+        if not is_row_boundary(after):
             continue
         # A blank line before an indented note can still extend the list item.
         following = index + 1
@@ -304,7 +311,8 @@ def preview(project):
             raise ValueError("TODO changed during preview")
     if len(data) != baseline.st_size or signature(path.lstat()) != signature(baseline):
         raise ValueError("TODO changed during preview")
-    lines = data.decode("utf-8-sig").replace("\r\n", "\n").split("\n")
+    text = data.decode("utf-8-sig")
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     candidates = candidate_lines(lines)
     return {"file": "TODO.md", "sha256": hashlib.sha256(data).hexdigest(),
             "writes": 0, "eligible_for_automatic_removal": False,
@@ -315,11 +323,21 @@ def preview(project):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--root", required=True, action="append")
-    args = parser.parse_args()
-    if len(args.root) != 1 or not args.root[0].strip():
+    arguments = sys.argv[1:]
+    for index, argument in enumerate(arguments):
+        if argument == "--":
+            break
+        if argument.startswith("--="):
+            # Keep the value of an invalid empty option out of diagnostics.
+            arguments[index] = "--="
+    roots = parser.parse_args(arguments).root
+    if roots == [[]]:
+        # Older argparse treats the attached literal "--" as a terminator.
+        roots = ["--"]
+    if len(roots) != 1 or not roots[0].strip():
         parser.error("supply one nonblank project root")
     try:
-        result = preview(args.root[0])
+        result = preview(roots[0])
     except (OSError, ValueError):
         parser.exit(2, "Unable to read a stable, supported UTF-8 TODO.md. No records changed.\n")
     print(json.dumps(result, sort_keys=True))

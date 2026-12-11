@@ -54,6 +54,20 @@ def _create_table(connection):
     connection.execute('''CREATE UNIQUE INDEX IF NOT EXISTS main.booster_codex_reset_one_pending
         ON booster_codex_reset_receipts(account) WHERE phase IN ('pending', 'applied')''')
 
+    # A separate tombstone preserves compatibility with the existing phase CHECK.
+    connection.execute("""CREATE TABLE IF NOT EXISTS main.booster_codex_reset_denials (
+        request_key TEXT PRIMARY KEY NOT NULL)""")
+
+
+def _record_denial(connection, key, observed_at):
+    """Seal the original refusal without recording it as a successful reset."""
+    closed = connection.execute("""UPDATE main.booster_codex_reset_receipts
+        SET phase='closed', closed_at=? WHERE request_key=? AND phase='pending'""",
+        (observed_at, key)).rowcount
+    if closed != 1:
+        raise RuntimeError("reset denial has no original pending receipt")
+    connection.execute("INSERT INTO main.booster_codex_reset_denials (request_key) VALUES (?)", (key,))
+
 
 def _pending(connection, account):
     """Read the unresolved receipt under the same account-store write transaction."""
@@ -121,7 +135,10 @@ def execute(connection, expected, executor, *, read, consume, stopped, recover=F
     """Execute or recover one logical operation through a trusted host adapter.
 
     The host supplies the existing authoritative account-wide connection, verified
-    consent and scope, STOP callback, and exact-ID RPC. This module has no transport.
+    consent and scope, STOP callback, and exact-ID RPC. The consume callback may
+    return "denied" or raise PermissionError only for a definitive host refusal.
+    An uncertain request must keep its original receipt pending, including when
+    consume raises TimeoutError or another non-denial OSError.
     """
     if stopped():
         return "STOPPED"
@@ -146,11 +163,15 @@ def execute(connection, expected, executor, *, read, consume, stopped, recover=F
             decision, offer = quota.assess(request, now=now)
             if offer is None:
                 return decision
+            credit = offer["creditId"]
+            if connection.execute("""SELECT 1 FROM main.booster_codex_reset_denials AS denial
+                    JOIN main.booster_codex_reset_receipts AS receipt USING (request_key)
+                    WHERE receipt.account=? AND receipt.credit=?""", (account, credit)).fetchone():
+                return "RESET_DENIED"
             last_closed, = connection.execute('''SELECT MAX(closed_at)
                 FROM main.booster_codex_reset_receipts WHERE account=?''', (account,)).fetchone()
             if last_closed is not None and request["observation"]["observedAt"] <= last_closed:
                 return "RESET_SCOPE_ALREADY_OBSERVED"
-            credit = offer["creditId"]
             if connection.execute('''SELECT 1 FROM main.booster_codex_reset_receipts
                     WHERE account=? AND credit=?''', (account, credit)).fetchone():
                 return "RESET_CREDIT_RECORDED"
@@ -182,8 +203,14 @@ def execute(connection, expected, executor, *, read, consume, stopped, recover=F
         applied_at = current[5]
         if current[4] == "pending":
             evidence = request["observation"].get("originalResetReceipt")
-            if (not isinstance(evidence, dict) or evidence.get("creditId") != credit
-                    or evidence.get("idempotencyKey") != key or not _acknowledged(evidence.get("outcome"))):
+            exact = (isinstance(evidence, dict) and evidence.get("creditId") == credit
+                     and evidence.get("idempotencyKey") == key)
+            if exact and evidence.get("outcome") == "denied":
+                if stopped():
+                    return "STOPPED"
+                _record_denial(connection, key, read_at)
+                return "RESET_DENIED"
+            if not exact or not _acknowledged(evidence.get("outcome")):
                 _, offer = quota.assess(request, now=now)
                 if not _same_operation(offer, credit, executor, saved):
                     return "RESET_PENDING"
@@ -191,8 +218,13 @@ def execute(connection, expected, executor, *, read, consume, stopped, recover=F
                     return "STOPPED"
                 try:
                     outcome = consume(creditId=credit, idempotencyKey=key)
+                except PermissionError:
+                    outcome = "denied"
                 except OSError:
                     return "RESET_PENDING"
+                if isinstance(outcome, str) and outcome == "denied":
+                    _record_denial(connection, key, read_at)
+                    return "RESET_DENIED"
                 if not _acknowledged(outcome):
                     return "RESET_PENDING"
             applied_at = max(now, int(clock()))

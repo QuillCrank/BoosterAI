@@ -21,7 +21,7 @@ authorized consuming project.
 Before using the packaged runtime, verify its reviewed manifest and the canonical
 skill package. Substitute the actual plugin and runtime paths in these examples.
 
-    py -3.12 -I -S -B "<PLUGIN_ROOT>/verify_runtime_a84e3f19.py" --expected-manifest-sha256 22691719638505c70d5e29640a4246858823fde31923a4b5c7b8ca18c2197c09
+    py -3.12 -I -S -B "<PLUGIN_ROOT>/verify_runtime_a84e3f19.py" --expected-manifest-sha256 73ef6f13a9d3ae7b8a99b80808088f0930542e4e01c69861da1a1c46d7bc8176
     py -3.12 -I -S -B "<RUNTIME>/scripts/booster.py" self-check
 
 The runtime manifest pin identifies this packaged version and records its
@@ -43,7 +43,7 @@ retry a refused operation or treat an incomplete comparison as a match.
 A valid manifest and self-check show package consistency. They do not prove host
 skill discovery, installation freshness, or product acceptance.
 
-Runtime 0.2.193 is built from the reviewed public BoosterAI source. Complete
+Runtime 0.2.201 is built from the reviewed public BoosterAI source. Complete
 the reviewed package integrity check and scanner acceptance before using its
 scanner for publication review.
 

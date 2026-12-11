@@ -86,6 +86,35 @@ class DispatcherStartupTests(unittest.TestCase):
                 self.assertEqual(self.run_entry('quota-check', event=event), {'status': status})
         self.assertFalse((self.project / '_boosterAI').exists())
 
+    def test_quota_reset_checks_covered_active_windows_independently(self):
+        event = self.quota_event()
+        observation = event['observation']
+        result = observation['result']
+        bucket = result['rateLimitsByLimitId']['codex']
+        credit = 'synthetic-approved-offer'
+        result['rateLimitResetCredits'] = {'availableCount': 1, 'credits': [
+            {'id': credit, 'resetType': 'codexRateLimits', 'status': 'available', 'expiresAt': None}]}
+        observation['resetAuthority'] = {
+            'coverageByCreditId': {credit: [300]}, 'approvedCreditId': credit,
+            'assistantAllowed': True, 'customerApproved': True, 'accountReceipt': 'clear',
+            'accountWideExecutor': 'synthetic-executor', 'accountStore': 'synthetic-store',
+        }
+        bucket['secondary']['usedPercent'] = 96
+        bucket['primary']['usedPercent'] = 96
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_CANDIDATE'})
+        bucket['primary']['usedPercent'] = 95.99
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_CLEAR'})
+        bucket['primary']['usedPercent'] = 96
+        observation['resetAuthority']['coverageByCreditId'][credit] = [10080]
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_CLEAR'})
+        bucket['secondary']['usedPercent'] = 98
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_CANDIDATE'})
+        observation['resetAuthority']['coverageByCreditId'][credit] = [10080, 300]
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_CANDIDATE'})
+        observation['resetAuthority']['approvedCreditId'] = 'different-offer'
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'RESET_PERMISSION_REQUIRED'})
+        self.assertFalse((self.project / '_boosterAI').exists())
+
     def test_quota_weekly_only_can_resume_and_short_window_is_fallback(self):
         event = self.quota_event()
         event['checkpointed'] = True
@@ -100,6 +129,31 @@ class DispatcherStartupTests(unittest.TestCase):
         self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_HOLD'})
         del bucket['primary']
         self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_UNKNOWN'})
+
+    def test_quota_uses_legacy_when_codex_per_limit_bucket_is_absent(self):
+        event = self.quota_event()
+        result = event['observation']['result']
+        legacy = result['rateLimitsByLimitId'].pop('codex')
+        result['rateLimits'] = legacy
+        healthy = deepcopy(legacy)
+        healthy['secondary']['usedPercent'] = 96
+        for buckets, checkpointed, expected in (
+            (None, False, 'CHECKPOINT_REQUIRED'),
+            ({}, False, 'CHECKPOINT_REQUIRED'),
+            ({'other': {'limitId': 'other'}}, True, 'QUOTA_HOLD'),
+            ({'codex': healthy}, False, 'QUOTA_CLEAR'),
+            ({'codex': None}, False, 'QUOTA_UNKNOWN'),
+            ({'codex': {'limitId': 'other'}}, False, 'QUOTA_UNKNOWN'),
+            ([], False, 'QUOTA_UNKNOWN'),
+        ):
+            with self.subTest(buckets=buckets, checkpointed=checkpointed):
+                result['rateLimitsByLimitId'] = buckets
+                event['checkpointed'] = checkpointed
+                self.assertEqual(self.run_entry('quota-check', event=event), {'status': expected})
+        result['rateLimitsByLimitId'] = {}
+        result['rateLimits'] = {**legacy, 'limitId': 'other'}
+        self.assertEqual(self.run_entry('quota-check', event=event), {'status': 'QUOTA_UNKNOWN'})
+        self.assertEqual(list(self.project.iterdir()), [])
 
     def test_quota_missing_stale_or_mismatched_data_is_nonblocking(self):
         base = self.quota_event()
@@ -134,6 +188,26 @@ class DispatcherStartupTests(unittest.TestCase):
                 event['checkpointed'] = True
                 self.assertEqual(self.run_entry('quota-check', event=event),
                                  {'status': 'QUOTA_UNKNOWN'})
+
+    def test_quota_window_must_already_be_active_at_observation(self):
+        for weekly, five_hour, beyond_week, status in (
+            (96, 92, 15, 'QUOTA_HOLD'),
+            (97, 91, 15, 'RESUME_ELIGIBLE'),
+            (96, 92, 0, 'RESUME_ELIGIBLE'),
+            (97, 91, 0, 'QUOTA_HOLD'),
+        ):
+            with self.subTest(weekly=weekly, five_hour=five_hour, beyond_week=beyond_week):
+                event = self.quota_event()
+                event['checkpointed'] = True
+                observed = event['observation']
+                observed['observedAt'] -= 30
+                bucket = observed['result']['rateLimitsByLimitId']['codex']
+                bucket['primary']['usedPercent'] = five_hour
+                bucket['secondary'].update(
+                    usedPercent=weekly, resetsAt=observed['observedAt'] + 10080 * 60 + beyond_week,
+                )
+                self.assertEqual(self.run_entry('quota-check', event=event), {'status': status})
+        self.assertEqual(list(self.project.iterdir()), [])
 
     def test_quota_unrepresentable_number_returns_fixed_reconciliation(self):
         event = self.quota_event()
@@ -191,6 +265,34 @@ class DispatcherStartupTests(unittest.TestCase):
             text=True, encoding='utf-8', capture_output=True, check=True, timeout=10)
         self.assertEqual(stopped.stderr, '')
         self.assertEqual(json.loads(stopped.stdout), {'status': 'STOPPED'})
+
+    def test_quota_balance_string_limits_match_decimal_backends(self):
+        event = self.quota_event()
+        event['checkpointed'] = True
+        credits = event['observation']['result']['rateLimitsByLimitId']['codex']['credits']
+        pure_decimal_entry = (
+            'import runpy, sys; sys.modules["_decimal"] = None; '
+            'from decimal import Decimal; from _pydecimal import Decimal as PureDecimal; '
+            'assert Decimal is PureDecimal; runpy.run_path(sys.argv.pop(1), run_name="__main__")'
+        )
+        for backend in ((), ('-c', pure_decimal_entry)):
+            for balance, status in (
+                (f'1e{MAX_EMAX + 1}', 'QUOTA_UNKNOWN'),
+                (f'1e{MIN_ETINY - 1}', 'QUOTA_UNKNOWN'),
+                (f'1e{MAX_EMAX}', 'RESUME_ELIGIBLE'),
+                (f'1e{MIN_ETINY}', 'QUOTA_HOLD'),
+                ('1999.99', 'QUOTA_HOLD'),
+                ('2000', 'RESUME_ELIGIBLE'),
+            ):
+                with self.subTest(pure_decimal=bool(backend), balance=balance):
+                    credits['balance'] = balance
+                    result = subprocess.run(
+                        [sys.executable, '-I', '-S', '-B', *backend, str(ENTRY), 'quota-check'],
+                        cwd=self.project, input=json.dumps(event), text=True, encoding='utf-8',
+                        capture_output=True, check=True, timeout=10)
+                    self.assertEqual(result.stderr, '')
+                    self.assertEqual(json.loads(result.stdout), {'status': status})
+        self.assertEqual(list(self.project.iterdir()), [])
 
     def test_quota_is_routed_on_startup_and_cannot_override_stop(self):
         reply = self.run_entry('hook', event=self.event())['hookSpecificOutput']['additionalContext']
@@ -651,7 +753,9 @@ class DispatcherStartupTests(unittest.TestCase):
         self.assertEqual([(item['job'], item['worker'], item['status']) for item in batch['orders']],
                          [('a-ready', WORKER, 'SEND_ONCE'), ('b-ready', WRONG_WORKER, 'SEND_ONCE')])
         held = {'status': 'RECONCILE', 'jobs': ['a-ready', 'b-ready']}
-        self.assertIn(held, replies)
+        # A busy contender may return before reading the stored batch.
+        loser, = [reply for reply in replies if reply['status'] != 'BATCH']
+        self.assertIn(loser, ({'status': 'RECONCILE'}, held))
         original = record.read_bytes()
         self.run_entry('hook', event=self.event(source='resume', session=DISPATCHER))
         self.assertEqual(self.pool('schedule', event='original-event', **snapshot), held)

@@ -6,6 +6,7 @@ from copy import deepcopy
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from threading import Barrier
 import unittest
@@ -74,6 +75,121 @@ class ResetContractTests(unittest.TestCase):
         if later:
             request["observation"]["observedAt"] += 1
 
+    def test_explicit_denial_is_terminal_across_connections_and_recovery(self):
+        request = self.request()
+        calls = []
+
+        def denied(**values):
+            calls.append(values)
+            raise PermissionError("fixture definitive host refusal")
+
+        self.assertEqual(self.run_reset(request, lambda: request, denied), "RESET_DENIED")
+        self.assertEqual(self.run_reset(request, lambda: request, denied), "RESET_DENIED")
+        self.assertEqual(self.run_reset(request, lambda: request, denied, recover=True),
+                         "RESET_NO_PENDING")
+        self.assertEqual(self.run_reset(request, lambda: request, denied, stopped=lambda: True),
+                         "STOPPED")
+        reopened = """
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from test_codex_banked_reset_741c9e25 import ResetContractTests
+
+case = ResetContractTests()
+case.store = Path(sys.argv[2])
+request = case.request()
+
+def unexpected(**values):
+    raise AssertionError("a reopened process called the inert adapter again")
+
+assert case.run_reset(request, lambda: request, unexpected) == "RESET_DENIED"
+assert case.run_reset(request, lambda: request, unexpected, recover=True) == "RESET_NO_PENDING"
+"""
+        child = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", "-c", reopened,
+             str(Path(__file__).resolve().parent), str(self.store)],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(len(calls), 1)
+        with closing(sqlite3.connect(self.store)) as conn:
+            row = conn.execute("""SELECT account, credit, request_key, phase, applied_at
+                FROM main.booster_codex_reset_receipts JOIN main.booster_codex_reset_denials
+                USING (request_key)""").fetchone()
+        self.assertEqual(row, ("fixture-account", CREDIT, calls[0]["idempotencyKey"],
+                               "closed", None))
+
+    def test_temporary_tables_cannot_shadow_the_durable_denial(self):
+        request = self.request()
+        calls = []
+
+        def denied(**values):
+            calls.append(values)
+            return "denied"
+
+        with closing(sqlite3.connect(self.store, isolation_level=None)) as conn:
+            banked._create_table(conn)
+            for table in ("booster_codex_reset_receipts", "booster_codex_reset_denials"):
+                conn.execute(f"CREATE TEMP TABLE {table} AS SELECT * FROM main.{table} WHERE 0")
+
+            def execute(*, recover=False):
+                return banked.execute(conn, request["expected"], EXECUTOR, read=lambda: request,
+                                      consume=denied, stopped=lambda: False, recover=recover,
+                                      clock=lambda: NOW)
+
+            self.assertEqual(execute(), "RESET_DENIED")
+            self.assertEqual(execute(), "RESET_DENIED")
+            self.assertEqual(execute(recover=True), "RESET_NO_PENDING")
+            self.assertEqual(conn.execute("SELECT * FROM temp.booster_codex_reset_receipts").fetchall(), [])
+            self.assertEqual(conn.execute("SELECT * FROM temp.booster_codex_reset_denials").fetchall(), [])
+            self.assertEqual(conn.execute("SELECT request_key FROM main.booster_codex_reset_denials").fetchall(),
+                             [(calls[0]["idempotencyKey"],)])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.receipt(), (CREDIT, calls[0]["idempotencyKey"], "closed"))
+        self.assertEqual(self.run_reset(request, lambda: request, denied, recover=True), "RESET_NO_PENDING")
+        self.assertEqual(len(calls), 1)
+
+    def test_failed_denial_write_rolls_back_receipt_closure(self):
+        request = self.request()
+        with closing(sqlite3.connect(self.store, isolation_level=None)) as conn:
+            banked._create_table(conn)
+            conn.execute("""CREATE TRIGGER main.fixture_reject_denial
+                BEFORE INSERT ON booster_codex_reset_denials
+                BEGIN SELECT RAISE(ABORT, 'fixture denial write failed'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "fixture denial write failed"):
+            self.run_reset(request, lambda: request, lambda **values: "denied")
+        self.assertEqual(self.receipt()[2], "pending")
+        with closing(sqlite3.connect(self.store)) as conn:
+            self.assertEqual(conn.execute("SELECT * FROM main.booster_codex_reset_denials").fetchall(), [])
+
+    def test_exact_original_denial_closes_uncertain_receipt_without_retry(self):
+        request = self.request()
+        calls = []
+
+        def transport(**values):
+            calls.append(values)
+            raise TimeoutError("inert lost response")
+
+        self.assertEqual(self.run_reset(request, lambda: request, transport), "RESET_PENDING")
+        _, key, _ = self.receipt()
+        request["observation"]["originalResetReceipt"] = {
+            "creditId": CREDIT, "idempotencyKey": key, "outcome": "denied",
+        }
+        reads = []
+        def read():
+            reads.append(None)
+            return request
+
+        self.assertEqual(self.run_reset(request, read, transport, recover=True,
+                                        stopped=lambda: len(reads) >= 2), "STOPPED")
+        self.assertEqual(self.receipt(), (CREDIT, key, "pending"))
+        self.assertEqual(self.run_reset(request, lambda: request, transport, recover=True),
+                         "RESET_DENIED")
+        self.assertEqual(self.run_reset(request, lambda: request, transport, recover=True),
+                         "RESET_NO_PENDING")
+        self.assertEqual(len(calls), 1)
+
     def test_boundaries_select_idle_or_banked_candidate_per_window(self):
         cases = (
             ("1999", 97, 91, False, "CHECKPOINT_REQUIRED"),
@@ -82,7 +198,7 @@ class ResetContractTests(unittest.TestCase):
             ("2000", 98, 96, False, "QUOTA_CLEAR"),
             ("2000", 98, 96, True, "QUOTA_CLEAR"),
             ("1999", 98, 91, True, "RESET_CANDIDATE"),
-            ("1999", 96, 96, True, "QUOTA_CLEAR"),
+            ("1999", 96, 96, True, "RESET_CANDIDATE"),
             ("1999", 97.99, 95.99, True, "QUOTA_CLEAR"),
             ("1999", 97, 92, True, "QUOTA_CLEAR"),
         )
