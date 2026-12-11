@@ -24,6 +24,16 @@ Start a new Codex session in your authorized project and select
 `booster-ai-workflow` from `booster-ai@booster-ai-local`.
 [Codex plugin commands](https://learn.chatgpt.com/docs/developer-commands?surface=cli#codex-plugin)
 
+#### Install from the release tag
+
+After the `v0.2.201` release tag is published, run these commands in a clean
+Codex profile.
+
+```sh
+codex plugin marketplace add QuillCrank/BoosterAI --ref v0.2.201
+codex plugin add booster-ai@booster-ai-local
+```
+
 ### Use the checkout manually
 
 From the BoosterAI checkout root, run this read-only source check with Python
