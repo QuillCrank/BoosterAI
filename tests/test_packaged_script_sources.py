@@ -17,6 +17,28 @@ _ZETA = "scripts/zeta.py"
 _CONTENT = b"# Reviewed script\nprint('fixture only')\n"
 
 
+# This release inherits these reviewed package bodies from its public parent.
+# Read their pinned paths from the manifest commit, which shallow CI already fetches.
+_INHERITED_SCRIPT_SOURCE = "14d534240ac46156d4229b072cdd07e3d65cf69d"
+_INHERITED_SCRIPT_ROOT = "plugins/booster-ai/runtime/"
+_INHERITED_SCRIPT_BLOBS = {
+    "scripts/archive_profile.py": "fc0eef346183346f0fb9916c889d2d27b8af848c",
+    "scripts/archive_sync.py": "2504c1749fb1038786a6aecbbff97cc394c09f7e",
+    "scripts/booster.py": "f20026b4f5093b79e7183b59456c96e5bcfe3633",
+    "scripts/claim_guard_8d31f72a.py": "b0e7cca3579c9ad33dd9f1fb71f011555abd2ba9",
+    "scripts/continuity_plan_64e9b1c2.py": "81ee62a3aab35ab89e1682ff59abca863c1b3c35",
+    "scripts/find_directory.py": "31e3036f75e30aca160663e4fd2f6a0455ea13c1",
+    "scripts/flow_cards_f930b1a6.py": "99d8d3aabcae8df0c83345cd943700c47dbf2dbc",
+    "scripts/harness_5b7e9c31.py": "28b27aafc2bd6067531e4e85b76be6d821861a46",
+    "scripts/project_index_freshness_a62e9d47.py": "0b09f18f5588c5e23820b826c00f18af4e2b90cf",
+    "scripts/project_tools.py": "b42eb895898ea8a09e8eff94ec5b973e827993f9",
+    "scripts/publication_scan_91c4e6b2.py": "9e74b62ab282da738c634fbbdd80ef18516caa20",
+    "scripts/review_delivery_74b6a203.py": "4843145a5b17f4695f0c37d9f6f2685a8233c003",
+    "scripts/review_receipt_9d1b4c72.py": "ba9dab1480218514755dc4743cf413e4978e427f",
+    "scripts/task_cards_a61e2c97.py": "eba71fcc3ac0a14eac2327b905d7fb54f814808c",
+}
+
+
 def _verify(verifier, pin, *options):
     return subprocess.run(
         [sys.executable, "-I", "-S", "-B", str(verifier), "--expected-manifest-sha256", pin, *options],
@@ -33,7 +55,14 @@ class PackagedScriptSourceTests(unittest.TestCase):
         self.assertEqual(initial.stderr, b"")
         self.assertEqual(initial.returncode, 0, initial.stdout.decode("utf-8"))
         source_commit = json.loads(initial.stdout)["source_commit"]
-        names = sorted(name for name in json.loads(manifest_bytes)["files"] if name.startswith("scripts/"))
+        manifest_files = json.loads(manifest_bytes)["files"]
+        names = sorted(name for name in manifest_files if name.startswith("scripts/"))
+        inherited = _INHERITED_SCRIPT_BLOBS if source_commit == _INHERITED_SCRIPT_SOURCE else {}
+        source_paths = ["scripts/"]
+        if inherited:
+            self.assertTrue(inherited.keys() <= set(names), "manifest omits an approved inherited script")
+            self.assertEqual(len(names) - len(inherited), 11, "unexpected direct script count")
+            source_paths.append(_INHERITED_SCRIPT_ROOT + "scripts/")
 
         # Materialize immutable blobs rather than comparing the frozen package
         # with unrelated edits to the current checkout.
@@ -42,7 +71,7 @@ class PackagedScriptSourceTests(unittest.TestCase):
         git_environment = os.environ.copy()
         entries = {}
         tree = subprocess.check_output(
-            ["git", "ls-tree", "-rz", source_commit, "--", "scripts/"],
+            ["git", "ls-tree", "-rz", source_commit, "--", *source_paths],
             cwd=ROOT, env=git_environment, timeout=60,
         )
         for entry in tree.split(b"\0")[:-1]:
@@ -51,16 +80,25 @@ class PackagedScriptSourceTests(unittest.TestCase):
             entries[name] = mode, kind, blob
 
         for name in names:
-            entry = entries.get(name.encode("utf-8"))
+            expected_blob = inherited.get(name)
+            origin = name if expected_blob is None else _INHERITED_SCRIPT_ROOT + name
+            entry = entries.get(origin.encode("utf-8"))
+            if expected_blob is not None:
+                self.assertIsNotNone(entry, f"approved inherited script origin is missing: {origin}")
             if entry is None:
                 continue  # The verifier reports the missing source by its manifest path.
             mode, kind, blob = entry
             self.assertIn(mode, (b"100644", b"100755"), f"package source is not a regular file: {name}")
             self.assertEqual(kind, b"blob", f"package source is not a Git blob: {name}")
+            if expected_blob is not None:
+                self.assertEqual(blob.decode("ascii"), expected_blob, f"inherited script blob differs: {origin}")
             data = subprocess.check_output(
                 ["git", "cat-file", "blob", blob.decode("ascii")],
                 cwd=ROOT, env=git_environment, timeout=60,
             )
+            if inherited:
+                self.assertEqual(hashlib.sha256(data).hexdigest(), manifest_files[name],
+                                 f"raw package source bytes differ: {name}")
             target = checkout.joinpath(*PurePosixPath(name).parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
