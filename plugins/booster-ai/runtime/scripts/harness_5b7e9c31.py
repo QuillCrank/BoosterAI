@@ -67,6 +67,7 @@ _POLICY_FILES = ('SKILL.md', 'AGENTS.md',
                  'references/records-and-continuity.md',
                  'references/solution-archive.md',
                  'references/user-delivery.md',
+                 'references/windows-runner-evidence.md',
 )
 
 
