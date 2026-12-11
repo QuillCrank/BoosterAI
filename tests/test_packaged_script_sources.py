@@ -47,6 +47,73 @@ def _verify(verifier, pin, *options):
 
 
 class PackagedScriptSourceTests(unittest.TestCase):
+    def test_marketplace_checkout_preserves_package_control_file_bytes(self):
+        package = "plugins/booster-ai/"
+        members = (
+            package + ".gitattributes",
+            package + "runtime/hooks/dispatcher-python.cmd",
+        )
+        checkout = workspace(self)
+        environment = {
+            name: value for name, value in os.environ.items()
+            if not name.upper().startswith("GIT_")
+        }
+        project_environment = {
+            **environment, "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+        }
+
+        def project_git(*arguments):
+            return subprocess.check_output(
+                ["git", *arguments], cwd=ROOT, env=project_environment, timeout=60,
+            )
+
+        attribute_paths = [
+            (parent / ".gitattributes").as_posix()
+            for parent in PurePosixPath(members[-1]).parents
+        ]
+        tracked = {}
+        entries = project_git("ls-tree", "-rz", "HEAD", "--", *attribute_paths, members[-1])
+        for entry in entries.decode("ascii").split("\0")[:-1]:
+            metadata, path = entry.split("\t", 1)
+            mode, kind, blob = metadata.split()
+            self.assertEqual(kind, "blob", path)
+            self.assertIn(mode, ("100644", "100755"), path)
+            tracked[path] = (mode, project_git("cat-file", "blob", blob))
+        self.assertTrue(set(members) <= tracked.keys(), "package control file is not tracked")
+
+        # Apply the same attribute hierarchy in a small, independent checkout.
+        fixture_environment = environment.copy()
+        fixture_environment.update(
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_CONFIG_GLOBAL=str(checkout / "missing-global-config"),
+            GIT_ATTR_NOSYSTEM="1",
+        )
+
+        def git(*arguments, input_bytes=None):
+            return subprocess.run(
+                ["git", "-c", f"core.attributesFile={checkout / 'missing-global-attributes'}",
+                 *arguments],
+                cwd=checkout, env=fixture_environment, input=input_bytes,
+                stdout=subprocess.PIPE, check=True, timeout=60,
+            ).stdout
+
+        git("init", "--quiet", "--template=")
+        for path, (mode, contents) in tracked.items():
+            # Insert raw blobs without applying worktree-to-index conversion.
+            blob = git("hash-object", "-w", "--stdin", input_bytes=contents).strip().decode("ascii")
+            git("update-index", "--add", "--cacheinfo", f"{mode},{blob},{path}")
+        tree = git("write-tree").strip().decode("ascii")
+        commit = git(
+            "-c", "user.name=Checkout Fixture", "-c", "user.email=checkout@example.invalid",
+            "commit-tree", tree, "-m", "Package checkout byte fixture",
+        ).strip().decode("ascii")
+        git("read-tree", "--empty")
+        git("-c", "core.autocrlf=true", "checkout", "--quiet", "--detach", commit)
+
+        for path in members:
+            with self.subTest(path=path):
+                self.assertEqual((checkout / path).read_bytes(), tracked[path][1])
+
     def test_packaged_scripts_match_declared_source_commit(self):
         verifier = ROOT / _RELATIVE_VERIFIER
         manifest_bytes = (verifier.parent / "runtime" / "manifest.json").read_bytes()

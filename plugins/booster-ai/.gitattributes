@@ -3,3 +3,5 @@
 *.json text eol=lf
 *.js text eol=lf
 LICENSE text eol=lf
+/.gitattributes text eol=lf
+/runtime/hooks/dispatcher-python.cmd text eol=lf
