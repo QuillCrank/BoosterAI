@@ -60,6 +60,7 @@ class RuntimeCheckPackageIdentityTests(unittest.TestCase):
         manifest = entry.parents[1] / 'manifest.json'
         source_commit = '1' * 40
         entry_digest = hashlib.sha256(entry.read_bytes()).hexdigest()
+        expected_valid = sys.version_info[:2] >= (3, 12)
 
         def snapshot():
             return {p.relative_to(owned): (p.read_bytes(), p.stat().st_ino, p.stat().st_mtime_ns)
@@ -69,11 +70,14 @@ class RuntimeCheckPackageIdentityTests(unittest.TestCase):
             before = snapshot()
             result = subprocess.run(
                 [sys.executable, '-I', '-S', '-B', str(script), 'runtime-check', '--language', 'python'],
-                cwd=owned, capture_output=True, timeout=20, check=True,
+                cwd=owned, capture_output=True, timeout=20, check=False,
             )
+            self.assertEqual(result.returncode, 0 if expected_valid else 1)
             self.assertEqual(result.stderr, b'')
             self.assertEqual(snapshot(), before)
-            return json.loads(result.stdout)
+            report = json.loads(result.stdout)
+            self.assertIs(report['valid'], expected_valid)
+            return report
 
         source_report = check(source)
         self.assertNotIn('package', source_report)
