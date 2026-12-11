@@ -16,10 +16,12 @@ observe the target thread, delivery and subsequent processing separately.
 This adapter runs no commands and reads or writes no project state.
 """
 
+from importlib.machinery import SourceFileLoader
 import json
 import math
 from pathlib import Path, PureWindowsPath
 import re
+import runpy
 import stat
 import sys
 
@@ -226,6 +228,21 @@ def _read_event_bytes(stream):
     return None
 
 
+def _is_process_entry():
+    """Identify CPython's outermost file, module, or directory entry."""
+    caller = sys._getframe(1).f_back
+    if caller is None:
+        return ("__spec__" in globals() and __spec__ is None
+                and isinstance(globals().get("__loader__"), SourceFileLoader))
+    launcher = caller.f_back
+    # The interpreter enters runpy directly for -m and directory launches.
+    # Public runpy calls and Python wrappers have a different or outer caller.
+    return (caller.f_code is runpy._run_code.__code__
+            and launcher is not None
+            and launcher.f_code is runpy._run_module_as_main.__code__
+            and launcher.f_back is None)
+
+
 def main(argv=None, *, _owns_stdout=False):
     """Read a bounded event and check a complete report on standalone output."""
     args = sys.argv[1:] if argv is None else argv
@@ -246,14 +263,15 @@ def main(argv=None, *, _owns_stdout=False):
     output = sys.stdout
     if output is None:
         return 1
+    owns_stdout = _owns_stdout and output is sys.__stdout__
     report = canonical_json(result) + "\n"
     try:
         if output.write(report) != len(report):
             return 1
-        if _owns_stdout:
+        if owns_stdout:
             output.flush()
     except (OSError, ValueError):
-        if _owns_stdout and output is sys.__stdout__:
+        if owns_stdout:
             try:
                 output.close()
             except (OSError, ValueError):
@@ -263,4 +281,4 @@ def main(argv=None, *, _owns_stdout=False):
 
 
 if __name__ == "__main__":
-    sys.exit(main(_owns_stdout=True))
+    sys.exit(main(_owns_stdout=_is_process_entry()))
